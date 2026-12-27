@@ -1,0 +1,149 @@
+README.md
+  s_3ec57997cf7838::t_71756a746f3e79 3,5,24,32-35,38,54,91,95,104,505-506,521,533,537,565,586,676,904,909-910
+examples/mfu64/run_mfu64_2h.sh
+  s_3ec57997cf7838::t_71756a746f3e79 1-105
+tests/test_zero2_memory_checkpoint.py
+  s_3ec57997cf7838::t_d0fe15b10decc1 166-195
+tests/unit/test_remap_recovery.py
+  s_3ec57997cf7838::t_71756a746f3e79 1-249
+README-zh.md
+  s_3ec57997cf7838::t_71756a746f3e79 3,5,23,31-34,37-38,48,81,86,95,474-475,490,501,505,533,553,631,855
+docs/MULTISOURCE.md
+  s_3ec57997cf7838::t_d0fe15b10decc1 6,172-192
+  s_3ec57997cf7838::t_71756a746f3e79 1-5,7-171
+src/moegambit/adapters/deepspeed/zero2.py
+  s_3ec57997cf7838::t_d0fe15b10decc1 389-422
+  s_3ec57997cf7838::t_71756a746f3e79 339-341,343-345,347-354,369-371
+pyproject.toml
+  s_3ec57997cf7838::t_71756a746f3e79 8,23-29,53,58-60
+examples/mfu64/README.md
+  s_3ec57997cf7838::t_71756a746f3e79 1-199
+src/moegambit/replication/optimizer_memory.py
+  s_3ec57997cf7838::t_71756a746f3e79 987,1021-1025
+  s_3ec57997cf7838::t_d0fe15b10decc1 1003-1004
+  s_3ec57997cf7838::t_2d5694bee9cdf1 1026
+.gitignore
+  s_3ec57997cf7838::t_b000c98624be67 27
+Megatron-LM/megatron/training/checkpointing.py
+  s_3ec57997cf7838::t_3068556a07e2f6 452-455
+Megatron-LM/megatron/training/hang_checkpoint.py
+  s_3ec57997cf7838::t_686770dc1de5d7 1-500
+Megatron-LM/megatron/training/hang_checkpoint_state.py
+  s_3ec57997cf7838::t_bcfa973ba20f5e 1-119
+Megatron-LM/megatron/training/training.py
+  s_3ec57997cf7838::t_6d6cb134f18bc9 1362-1363,1365,2322-2327,2446-2460,2659
+examples/mfu64/mfu64.py
+  s_3ec57997cf7838::t_d74d147b3998df 1-466
+examples/mfu64/mfu_pretrain.py
+  s_3ec57997cf7838::t_45c1fda16c6e6c 1-98
+examples/mfu64/mfu_runtime.py
+  s_3ec57997cf7838::t_d9b76ce51c05aa 1-26
+examples/recovery_compare/README.md
+  s_3ec57997cf7838::t_6ae28ab19a9e90 1-155
+examples/recovery_compare/compare.py
+  s_3ec57997cf7838::t_839f494542e3dd 1-316
+examples/recovery_compare/failstop.py
+  s_3ec57997cf7838::t_352ca7b6b732cf 1-317
+examples/recovery_compare/prepare.sh
+  s_3ec57997cf7838::t_4c65eb257e8f58 1-24
+examples/recovery_compare/report.py
+  s_3ec57997cf7838::t_ff6432edeabaec 1-70
+examples/recovery_compare/run.sh
+  s_3ec57997cf7838::t_fe1d99065ed354 1-27
+examples/recovery_compare/run_failstop.sh
+  s_3ec57997cf7838::t_c72e42bb0070d1 1-27
+examples/vmm/bench_schedule.py
+  s_3ec57997cf7838::t_4cf9e556dad6ec 1-23
+examples/vmm/benchmark.py
+  s_3ec57997cf7838::t_d7bf0542c5f647 1-193
+examples/vmm/check_remap.py
+  s_3ec57997cf7838::t_6280d88ffdcede 1-50
+examples/vmm/rejoin.py
+  s_3ec57997cf7838::t_cc122594e2bb10 1-139
+examples/vmm/run_validation.sh
+  s_3ec57997cf7838::t_d7ac5135ceb65d 1-28
+run_mfu64_2h.sh
+  s_3ec57997cf7838::t_0faa580bd3d0b8 1-14
+src/moegambit/adapters/generic_ddp.py
+  s_3ec57997cf7838::t_cd24f6af06b3c9 98-99,875-876,1139-1146,1172-1269,1277-1281,1504-1505,1509-1512,1514-1515
+src/moegambit/adapters/megatron/keeper.py
+  s_3ec57997cf7838::t_fc74b71ca4dd35 1-122
+src/moegambit/adapters/megatron/native_hooks.py
+  s_3ec57997cf7838::t_9dead4e02f07b4 718-721
+src/moegambit/adapters/megatron/parallel_state_hooks.py
+  s_3ec57997cf7838::t_7e984b258abc4d 140,142-143,150-153,167-172,174-175
+src/moegambit/control/service.py
+  s_3ec57997cf7838::t_8c25d3aefe7025 100-104
+src/moegambit/control/supervisor.py
+  s_3ec57997cf7838::t_61c28144a72b3f 1-66
+src/moegambit/detection/detector.py
+  s_3ec57997cf7838::t_568923305293d0 1-162
+src/moegambit/detection/diagnosis.py
+  s_3ec57997cf7838::t_d39192fcb4217b 1-69
+src/moegambit/policy/multisource.py
+  s_3ec57997cf7838::t_2cea18d5256a57 1-87
+src/moegambit/policy/transfer.py
+  s_3ec57997cf7838::t_8875b9b4636c62 1-67
+src/moegambit/runtime/executor.py
+  s_3ec57997cf7838::t_d523859c78da84 12,131-144,146-157,160
+src/moegambit/runtime/multisource.py
+  s_3ec57997cf7838::t_3b80c6b36eb018 1-131
+src/vmm_checkpoint/LICENSE
+  s_3ec57997cf7838::t_8ab98de65a741c 1-352
+src/vmm_checkpoint/__init__.py
+  s_3ec57997cf7838::t_bae8487c71e05b 1
+src/vmm_checkpoint/build.py
+  s_3ec57997cf7838::t_9e6e9f8b848889 1-37
+src/vmm_checkpoint/client.py
+  s_3ec57997cf7838::t_6b8d2ffb0b3e43 1-156
+src/vmm_checkpoint/control.py
+  s_3ec57997cf7838::t_14eb0951f411b9 1-230
+src/vmm_checkpoint/driver.py
+  s_3ec57997cf7838::t_73a92fe129461f 1-207
+src/vmm_checkpoint/keeper.py
+  s_3ec57997cf7838::t_a76f978b3dc191 1-456
+src/vmm_checkpoint/launch.py
+  s_3ec57997cf7838::t_127b8874aeedb1 1-30
+src/vmm_checkpoint/native/allocator.cpp
+  s_3ec57997cf7838::t_5d30a16df932a0 1-349
+src/vmm_checkpoint/protocol.py
+  s_3ec57997cf7838::t_627af2184c93ed 1-145
+src/vmm_checkpoint/remap.py
+  s_3ec57997cf7838::t_54bdc7425683f9 1-122
+src/vmm_checkpoint/worker_caches.py
+  s_3ec57997cf7838::t_27323c5f38a71e 1-51
+tests/unit/test_dense_model_adapters.py
+  s_3ec57997cf7838::t_c3555a8bf23953 3-4,89,96-136
+tests/unit/test_mfu64_summary.py
+  s_3ec57997cf7838::t_a3f43ee3563cc3 1-272
+tests/unit/test_multisource.py
+  s_3ec57997cf7838::t_a73317129bb452 1-248
+tests/unit/test_phase_c_runtime.py
+  s_3ec57997cf7838::t_70b4c73fa28f1b 555-587
+tests/unit/test_recovery_compare.py
+  s_3ec57997cf7838::t_a4e3240a798b5e 1-36
+tests/unit/test_recovery_transfer.py
+  s_3ec57997cf7838::t_805e12823edba5 1-106
+tests/unit/test_transfer_scheduler.py
+  s_3ec57997cf7838::t_6648def53ab589 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "f1b13702e065fa98a4100a4749379e8b1fec3126",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_71756a746f3e79": 113,
+    "t_d0fe15b10decc1": 113
+  }
+}
