@@ -1,16 +1,8 @@
 <div align="center">
 
-<div style="margin: 20px 0;">
-  <a href="docs/assets/moegambit-chess.png">
-    <img src="docs/assets/moegambit-chess.png"
-         width="420"
-         alt="MoEGambit 国际象棋棋盘">
-  </a>
-</div>
+# ShardMend
 
-# MoEGambit
-
-### 面向分布式混合专家训练的选择性状态修复
+### 面向 Dense 和 MoE 分布式训练的多源恢复
 
 为 Megatron-LM 与 DeepSpeed 提供框架无关的热替换、版本感知状态恢复和事务式故障恢复。
 
@@ -28,7 +20,7 @@
 
 <a href="docs/assets/moegambit-runtime-architecture.png">
   <img src="docs/assets/moegambit-runtime-architecture.png"
-       alt="MoEGambit 恢复架构"
+       alt="ShardMend 恢复架构"
        width="100%">
 </a>
 
@@ -36,10 +28,14 @@
 
 </div>
 
+ShardMend（原 MoEGambit）保留了 Python 包名 `moegambit`、`MOEGAMBIT_*` 环境变量和旧命令。历史图表沿用原名称。
+
+[恢复策略](docs/MULTISOURCE.md)优先复用可验证的本地映射和同伴副本，再从 checkpoint 补齐缺失状态。DeepSpeed ZeRO-1/2 恢复先校验所有分组的版本、张量布局和计数器，再写入优化器。参见[对照实验](examples/recovery_compare/README.md)和 [VMM 组件许可](src/vmm_checkpoint/LICENSE)。
+
 ## 项目概览
 
-MoEGambit 是面向分布式MoE与dense训练的选择性恢复runtime。发生fail-stop rank故障后，
-MoEGambit 能够保持分布式训练作业存活，激活常驻替补 worker，按确定性顺序
+ShardMend 是面向分布式MoE与dense训练的选择性恢复runtime。发生fail-stop rank故障后，
+ShardMend 能够保持分布式训练作业存活，激活常驻替补 worker，按确定性顺序
 重建通信组，并从当前最安全的状态源恢复训练状态。
 
 系统的核心是混合恢复：
@@ -49,7 +45,7 @@ MoEGambit 能够保持分布式训练作业存活，激活常驻替补 worker，
 - 在 adapter 与版本校验支持时，使用在线专家副本和已确认的主机内存优化器副本；
 - 来源与版本检查决定执行 peer 修复或完整 checkpoint relaunch。
 
-MoEGambit 将恢复策略和编排逻辑与训练框架解耦。Megatron-LM 与 DeepSpeed
+ShardMend 将恢复策略和编排逻辑与训练框架解耦。Megatron-LM 与 DeepSpeed
 内部只保留生命周期 hook；对应 adapter 将框架对象转换到同一套恢复契约。
 
 ### EDP distribution · 状态分布示意图
@@ -82,12 +78,12 @@ EDP=1 时，专家分片没有在线副本，但非专家状态仍有复制；ED
 
 ### 安装
 
-要求 Python 3.10 或更高版本。安装 MoEGambit 之前，请先安装与集群匹配的
+要求 Python 3.10 或更高版本。安装 ShardMend 之前，请先安装与集群匹配的
 CUDA 版 PyTorch。
 
 ```bash
 # 进入本地检出或解压后的源码目录。
-cd /path/to/MoEGambit
+cd /path/to/ShardMend
 
 python3 -m venv .venv
 source .venv/bin/activate
@@ -96,7 +92,7 @@ python -m pip install --upgrade pip setuptools wheel
 # 首先安装与集群 CUDA 版本匹配的 PyTorch wheel。
 python -m pip install torch --index-url <PYTORCH_CUDA_WHEEL_INDEX>
 
-# 安装 MoEGambit 及开发检查依赖。
+# 安装 ShardMend 及开发检查依赖。
 python -m pip install -e '.[dev]'
 ```
 
@@ -475,6 +471,8 @@ MASTER_ADDR=127.0.0.1 bash examples/moc_system/run_moc_e2e.sh --plan-only
 
 ## 实验结果
 
+[恢复对照实验](examples/recovery_compare/README.md)包括副本状态丢失、真实进程退出、预热备用进程与同卡恢复，提供启动和汇总脚本。
+
 主要实验在64张NVIDIA H20上训练
 Qwen3-30B-A3B，使用 Megatron 内置 expert bias，关闭辅助负载均衡损失，
 micro batch size 为 1，运行时恢复 checkpoint 间隔为 200 step。
@@ -489,7 +487,7 @@ micro batch size 为 1，运行时恢复 checkpoint 间隔为 200 step。
 | 单次及重复故障后的完成质量 | 最大最终退化 **0.00306%**，采样峰值 **0.00454%** | 四条选定轨迹完成到第 10,000 step，共用种子/训练前缀 |
 | 架构比较 | GQA MoE 最大采样峰值 **0.0893%**；DeepSeek 风格 MLA MoE 为 **0.0230%** | 六条 Hybrid 分支，100-step 配对窗口，对照 Restart |
 | R2 策略审计 | 准入率 **66%**；危险候选拦截率 **95%**；实际整场轨迹越界 **3/200** | 作者报告的独立、冻结策略审计；单侧 95% 整场风险上界 **3.83%** |
-| 下游任务质量 | 任务等权均值 **45.06% / 44.67% / 45.32%** | Restart / MoC PEC / MoEGambit；八项零样本任务，保留各任务 acc/acc_norm 指标 |
+| 下游任务质量 | 任务等权均值 **45.06% / 44.67% / 45.32%** | Restart / MoC PEC / ShardMend；八项零样本任务，保留各任务 acc/acc_norm 指标 |
 | 无故障完整控制路径开销 | 20 次重复的平均 step 耗时变化 **−0.003%**，观测范围 **−0.09%～+0.07%** | 包含设备完成确认和 all-rank fence；范围不是置信区间 |
 | Web模型更新流程 | **1.13–1.53×**加速，分配GPU小时减少 **11.3%–34.8%** | 六组64卡冷启动Hybrid／Restart配对；Hybrid恢复前启用R2准入、检查点模拟状态丢失 |
 
@@ -500,11 +498,11 @@ micro batch size 为 1，运行时恢复 checkpoint 间隔为 200 step。
 
 #### 十次故障下的训练 loss
 
-![Restart、MoC PEC 复现与完整状态 MoEGambit 的训练 loss。](docs/assets/benchmarks/train_loss.png)
+![Restart、MoC PEC 复现与完整状态 ShardMend 的训练 loss。](docs/assets/benchmarks/train_loss.png)
 
 [查看原始矢量 PDF](docs/assets/benchmarks/train_loss.pdf)
 
-Restart / MoC PEC / MoEGambit 最后 200 step 的平均训练 loss 为 **2.7919 / 2.8254 / 2.7910**。训练 loss 用于稳定性诊断；质量边界使用固定验证集 loss。
+Restart / MoC PEC / ShardMend 最后 200 step 的平均训练 loss 为 **2.7919 / 2.8254 / 2.7910**。训练 loss 用于稳定性诊断；质量边界使用固定验证集 loss。
 
 #### 训练阶段与故障 rank 数的质量结果
 
@@ -532,7 +530,7 @@ Restart / MoC PEC / MoEGambit 最后 200 step 的平均训练 loss 为 **2.7919 
 
 #### GPU 规模与并行布局
 
-![不含 replay 的恢复结果：64/128 GPU 与四种 64-GPU 布局中的 MoEGambit 和两种 MoC PEC 复现模式。](docs/assets/benchmarks/recovery_scaling.png)
+![不含 replay 的恢复结果：64/128 GPU 与四种 64-GPU 布局中的 ShardMend 和两种 MoC PEC 复现模式。](docs/assets/benchmarks/recovery_scaling.png)
 
 [查看原始矢量 PDF](docs/assets/benchmarks/recovery_scaling.pdf)
 
@@ -552,7 +550,7 @@ Restart / MoC PEC / MoEGambit 最后 200 step 的平均训练 loss 为 **2.7919 
 
 [查看矢量 PDF](docs/assets/benchmarks/downstream_accuracy.pdf)
 
-Restart / MoC PEC / MoEGambit 的任务等权均值为
+Restart / MoC PEC / ShardMend 的任务等权均值为
 **45.06% / 44.67% / 45.32%**；PEC 保留 128 个专家中的 16 个。
 图中保留各任务的 `acc`/`acc_norm` 指标，同时展示改善与退化。
 
@@ -630,7 +628,7 @@ GPU实验使用 [MoC保存／恢复与端到端脚本](examples/moc_system/READM
 
 | 组件 | 必要依赖 |
 | --- | --- |
-| MoEGambit runtime | Python `>=3.10`；带 `torch.distributed` 的 PyTorch；GPU 作业需要 NCCL |
+| ShardMend runtime | Python `>=3.10`；带 `torch.distributed` 的 PyTorch；GPU 作业需要 NCCL |
 | Megatron-LM 0.15.3 | `torch>=2.6.0`、`numpy<2.0.0`、`packaging>=24.2`、Transformer Engine；编译可选 dataset helper 时需要 `pybind11` 和 C++17 编译器 |
 | 仓库内 Megatron workload | `sentencepiece`、`tiktoken`、Hugging Face 兼容 tokenizer 目录以及 CUDA/NCCL |
 | DeepSpeed 0.19.3 | `torch>=2.0.0`、`einops`、`hjson`、`msgpack`、`ninja`、`numpy`、`packaging>=20.0`、`psutil`、`py-cpuinfo`、`pydantic>=2.0.0`、`tqdm` |
@@ -854,7 +852,7 @@ watcher 和 replica 端口，并且不要将 watcher 直接暴露到公网。具
 
 ## 许可证
 
-MoEGambit 自有 runtime 代码使用根目录的
+ShardMend 自有 runtime 代码使用根目录的
 [Apache License 2.0](LICENSE)。内置的 Megatron-LM 与 DeepSpeed 源码保留
 各自上游许可证和 notice。重新分发前，请检查 [LEGAL.md](LEGAL.md)、
 [Megatron-LM/LICENSE](Megatron-LM/LICENSE) 和

@@ -984,6 +984,7 @@ def apply_optimizer_snapshot(
     scalar_refs: list[OptimizerScalarRef],
     *,
     restore_expert: bool,
+    validate_only: bool = False,
 ) -> Mapping[str, Any]:
     torch = _require_torch()
     _validate_snapshot(snapshot, require_checksums=False)
@@ -999,6 +1000,8 @@ def apply_optimizer_snapshot(
         )
 
     segment_by_dtype = {str(item["dtype"]): item for item in snapshot.segments}
+    if {k: int(v["numel"]) for k, v in segment_by_dtype.items()} != _totals:
+        raise RuntimeError("optimizer snapshot segment layout mismatch")
     cpu_tensors = {}
     for dtype_name, segment in segment_by_dtype.items():
         dtype = _torch_dtype_by_name(dtype_name)
@@ -1014,6 +1017,12 @@ def apply_optimizer_snapshot(
             cpu_tensors[dtype_name] = torch.frombuffer(
                 buffer, dtype=dtype, count=int(segment["numel"])
             )
+
+    for ref in scalar_refs:
+        if (restore_expert or not ref.is_expert) and ref.identity not in snapshot.scalars:
+            raise RuntimeError(f"optimizer snapshot scalar missing: {ref.identity}")
+    if validate_only:
+        return {"manifest_hash": manifest_hash}
 
     copied_tensors = 0
     copied_bytes = 0

@@ -449,6 +449,10 @@ def save_checkpoint(iteration, model, optimizer, opt_param_scheduler, num_floati
     print_rank_0('saving checkpoint at iteration {:7d} to {} in {} format'.format(
         iteration, save_dir, ckpt_format))
 
+    # Every rank commits the checkpoint, including ranks whose EDP peer writes
+    # their legacy shard. Register the transaction before rank-specific work.
+    megatron_hooks.checkpoint_begin(iteration)
+
     # Collect rng state across data parallel ranks.
     rng_state = get_rng_state(args.ckpt_format)
 

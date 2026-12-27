@@ -1,16 +1,8 @@
 <div align="center">
 
-<div style="margin: 20px 0;">
-  <a href="docs/assets/moegambit-chess.png">
-    <img src="docs/assets/moegambit-chess.png"
-         width="420"
-         alt="MoEGambit chessboard">
-  </a>
-</div>
+# ShardMend
 
-# MoEGambit
-
-### Selective State Repair for Distributed Mixture-of-Experts Training
+### Multi-source recovery for distributed dense and MoE training
 
 Framework-neutral hot rank replacement, version-aware state restoration, and
 transactional recovery for Megatron-LM and DeepSpeed.
@@ -29,7 +21,7 @@ transactional recovery for Megatron-LM and DeepSpeed.
 
 <a href="docs/assets/moegambit-runtime-architecture.png">
   <img src="docs/assets/moegambit-runtime-architecture.png"
-       alt="MoEGambit recovery architecture"
+       alt="ShardMend recovery architecture"
        width="100%">
 </a>
 
@@ -37,9 +29,13 @@ transactional recovery for Megatron-LM and DeepSpeed.
 
 </div>
 
+ShardMend (formerly MoEGambit) retains the `moegambit` Python package, `MOEGAMBIT_*` variables and existing commands. Historical plots use the original name.
+
+The [recovery planner](docs/MULTISOURCE.md) reuses verified local mappings and peer replicas, then fills gaps from checkpoints. DeepSpeed ZeRO-1/2 local restore checks versions, tensor layouts and counters across all groups before writing optimizer state. See the [comparison guide](examples/recovery_compare/README.md) and [VMM component license](src/vmm_checkpoint/LICENSE).
+
 ## Overview
 
-MoEGambit is a selective recovery runtime for distributed MoE and dense training.
+ShardMend is a selective recovery runtime for distributed MoE and dense training.
 It keeps the distributed training job alive after
 a fail-stop rank failure, activates a resident replacement worker, rebuilds communication
 groups in a deterministic order, and restores state from the safest available
@@ -55,7 +51,7 @@ The key idea is hybrid recovery:
   where the adapter and version checks support them;
 - source and version checks select peer repair or complete-checkpoint relaunch.
 
-MoEGambit separates recovery policy and orchestration from framework-specific
+ShardMend separates recovery policy and orchestration from framework-specific
 code. Megatron-LM and DeepSpeed retain only lifecycle hooks; their adapters
 translate framework objects into one common recovery contract.
 
@@ -92,11 +88,11 @@ expert state. The main 64-GPU layout has PP=8, EP=8 and ETP=1, giving EDP=1.
 ### Install
 
 Python 3.10 or newer is required. Install a CUDA-enabled PyTorch build that
-matches the cluster before installing MoEGambit.
+matches the cluster before installing ShardMend.
 
 ```bash
 # From a local checkout or extracted source archive.
-cd /path/to/MoEGambit
+cd /path/to/ShardMend
 
 python3 -m venv .venv
 source .venv/bin/activate
@@ -105,7 +101,7 @@ python -m pip install --upgrade pip setuptools wheel
 # Install the PyTorch wheel appropriate for the cluster first.
 python -m pip install torch --index-url <PYTORCH_CUDA_WHEEL_INDEX>
 
-# Install MoEGambit and its development checks.
+# Install ShardMend and its development checks.
 python -m pip install -e '.[dev]'
 ```
 
@@ -506,6 +502,8 @@ the GPU requirements and measured intervals.
 
 ## Benchmarks
 
+[Run the recovery comparison](examples/recovery_compare/README.md) for replicated state loss, real worker exits, warm standbys and same-device recovery.
+
 The main benchmarks used Qwen3-30B-A3B on
 64 NVIDIA H20 GPUs, with built-in expert bias, auxiliary load-balancing loss
 disabled, and micro batch size 1. Operational checkpoints were saved every
@@ -520,7 +518,7 @@ current replicated non-expert/router state came from healthy peers.
 | Completion with one/repeated faults | Maximum final increase **0.00306%**; sampled peak **0.00454%** | Four selected histories through step 10,000; shared seed/prefixes |
 | Architecture comparison | Largest sampled peak: **0.0893%** for GQA MoE, **0.0230%** for DeepSeek-style MLA MoE | Six Hybrid branches; 100-step paired windows vs Restart |
 | R2 policy audit | **66%** admission; **95%** interception of unsafe candidates; **3/200** actual-run violations | Author-reported independent, frozen-policy audit; one-sided 95% run-risk upper limit **3.83%** |
-| Downstream quality | **45.06% / 44.67% / 45.32%** equal-task means | Restart / MoC PEC / MoEGambit; eight zero-shot tasks, with per-task acc/acc_norm metrics |
+| Downstream quality | **45.06% / 44.67% / 45.32%** equal-task means | Restart / MoC PEC / ShardMend; eight zero-shot tasks, with per-task acc/acc_norm metrics |
 | Failure-free control path | Mean step-time change **−0.003%**, observed range **−0.09% to +0.07%** across 20 repetitions | Includes device-completion confirmation and all-rank fence; the range is not a confidence interval |
 | Web model-update workflow | **1.13–1.53×** faster; **11.3–34.8%** fewer allocated GPU-hours | Six 64-GPU cold-start Hybrid/Restart pairs; R2 admission before Hybrid restoration, checkpoint-simulated state loss |
 
@@ -532,11 +530,11 @@ result below links to its vector asset and measurement description.
 
 #### Training through ten faults
 
-![Training loss for Restart, MoC PEC reproduction and full-state MoEGambit.](docs/assets/benchmarks/train_loss.png)
+![Training loss for Restart, MoC PEC reproduction and full-state ShardMend.](docs/assets/benchmarks/train_loss.png)
 
 [View original vector PDF](docs/assets/benchmarks/train_loss.pdf)
 
-Last-200-step means were **2.7919 / 2.8254 / 2.7910** for Restart / MoC PEC / MoEGambit. Training loss is a stability diagnostic; the quality boundary uses fixed-validation loss.
+Last-200-step means were **2.7919 / 2.8254 / 2.7910** for Restart / MoC PEC / ShardMend. Training loss is a stability diagnostic; the quality boundary uses fixed-validation loss.
 
 #### Quality across training stages and affected-rank counts
 
@@ -564,7 +562,7 @@ Across four selected histories, the largest final increase was **0.00306%**, and
 
 #### GPU scaling and parallel layouts
 
-![Recovery excluding replay: 64/128 GPUs and four 64-GPU layouts with MoEGambit and two MoC PEC reproduction modes.](docs/assets/benchmarks/recovery_scaling.png)
+![Recovery excluding replay: 64/128 GPUs and four 64-GPU layouts with ShardMend and two MoC PEC reproduction modes.](docs/assets/benchmarks/recovery_scaling.png)
 
 [View original vector PDF](docs/assets/benchmarks/recovery_scaling.pdf)
 
@@ -585,7 +583,7 @@ Relative to Restart, largest sampled peaks were **0.0893%** for GQA MoE and **0.
 [View vector PDF](docs/assets/benchmarks/downstream_accuracy.pdf)
 
 Equal-task means were **45.06% / 44.67% / 45.32%** for Restart / MoC PEC /
-MoEGambit. PEC retained 16 of 128 experts. The plot preserves each task's
+ShardMend. PEC retained 16 of 128 experts. The plot preserves each task's
 `acc`/`acc_norm` metric and shows both improvements and regressions.
 
 ### Additional Web experiments · Update pipeline and FiQA quality
@@ -675,7 +673,7 @@ Required dependency sets:
 
 | Component | Required dependencies |
 | --- | --- |
-| MoEGambit runtime | Python `>=3.10`; PyTorch with `torch.distributed`; NCCL for GPU jobs |
+| ShardMend runtime | Python `>=3.10`; PyTorch with `torch.distributed`; NCCL for GPU jobs |
 | Megatron-LM 0.15.3 | `torch>=2.6.0`, `numpy<2.0.0`, `packaging>=24.2`, Transformer Engine; `pybind11` and a C++17 compiler for the optional dataset helper |
 | Supplied Megatron workload | `sentencepiece`, `tiktoken`, a Hugging Face-compatible tokenizer directory, and CUDA/NCCL |
 | DeepSpeed 0.19.3 | `torch>=2.0.0`, `einops`, `hjson`, `msgpack`, `ninja`, `numpy`, `packaging>=20.0`, `psutil`, `py-cpuinfo`, `pydantic>=2.0.0`, `tqdm` |
@@ -903,8 +901,10 @@ the watcher directly to the public Internet. See
 
 ## License
 
-MoEGambit-owned runtime code is licensed under the root
+ShardMend-owned runtime code is licensed under the root
 [Apache License 2.0](LICENSE). Vendored Megatron-LM and DeepSpeed sources retain
 their upstream licenses and notices. Review [LEGAL.md](LEGAL.md),
 [Megatron-LM/LICENSE](Megatron-LM/LICENSE), and
 [DeepSpeed/LICENSE](DeepSpeed/LICENSE) before redistribution.
+
+[Experimental multi-source recovery and GPU validation](docs/MULTISOURCE.md)

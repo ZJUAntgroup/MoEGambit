@@ -137,15 +137,20 @@ class MegatronParallelStateHooks:
             return {"enabled": False, "retained": 0}
         if not torch_module.distributed.is_initialized():
             raise RuntimeError("[elastic] cannot retain groups before WORLD initialization")
-        if replacement_rank is None or int(replacement_rank) < 0:
+        if replacement_rank is None or not 0 <= int(replacement_rank) < torch_module.distributed.get_world_size():
             raise RuntimeError("[elastic] selective rebuild requires a replacement rank")
+        if self.selective_rebuild_active or self.retained_groups:
+            raise RuntimeError("[elastic] previous selective rebuild is still active")
         if not self.group_specs:
             raise RuntimeError("[elastic] no Megatron process-group manifest is available")
 
         torch_module.cuda.synchronize()
         replacement_rank = int(replacement_rank)
         retained: dict[Any, list[dict[str, Any]]] = {}
-        retained_count = 0
+        # Inspect the complete registry before detaching even one survivor group.
+        # A late missing group must leave the original registry usable.
+        candidates = []
+        seen = set()
         for spec in self.group_specs:
             ranks = spec["ranks"]
             group = spec["group"]
@@ -159,10 +164,15 @@ class MegatronParallelStateHooks:
             backend = str(torch_module.distributed.get_backend(group)).lower()
             if "nccl" not in backend:
                 continue
-            snapshot = self._snapshot_registered_group(torch_module, group)
+            if group in seen:
+                raise RuntimeError("[elastic] duplicate registered group in manifest")
+            seen.add(group)
+            candidates.append((spec["signature"], self._snapshot_registered_group(torch_module, group)))
+
+        for signature, snapshot in candidates:
             self._detach_registered_group(torch_module, snapshot)
-            retained.setdefault(spec["signature"], []).append(snapshot)
-            retained_count += 1
+            retained.setdefault(signature, []).append(snapshot)
+        retained_count = len(candidates)
 
         self.retained_groups = retained
         self.group_specs = []

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "moegambit"
 version = "0.1.0.dev0"
-description = "Framework-agnostic elastic recovery runtime for distributed training"
+description = "ShardMend multi-source recovery runtime for distributed training"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -20,6 +20,13 @@ classifiers = [
 dependencies = []
 
 [project.scripts]
+shardmend-launch = "moegambit.cli.launch:main"
+shardmend-watch = "moegambit.cli.watch:main"
+shardmend-watcher = "moegambit.cli.watcher:main"
+shardmend-doctor = "moegambit.cli.doctor:main"
+shardmend-audit = "moegambit.cli.audit:main"
+shardmend-elastic-launcher = "moegambit.cli.elastic_compat:launcher_main"
+shardmend-elastic-watcher = "moegambit.cli.elastic_compat:watcher_main"
 moegambit-launch = "moegambit.cli.launch:main"
 moegambit-watch = "moegambit.cli.watch:main"
 moegambit-watcher = "moegambit.cli.watcher:main"
@@ -43,8 +50,11 @@ license-files = ["LICENSE", "LEGAL.md"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["moegambit*"]
+include = ["moegambit*", "vmm_checkpoint*"]
 namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+vmm_checkpoint = ["native/*.cpp", "LICENSE"]

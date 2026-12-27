@@ -1,0 +1,192 @@
+# Experimental multi-source recovery
+
+This branch ports the VMM allocator, keeper, CPU control and Megatron publication
+hooks plus read-only detector and diagnosis helpers from hangckpt 806b491.
+The upstream license is included in src/vmm_checkpoint/LICENSE. The base is
+ShardMend 6fa7f40. DeepSpeed supports opt-in CPU staging via zero_replica_loader.
+
+## Integration contract
+
+1. A supervisor must isolate the failed owner and confirm the committed boundary.
+   Detector findings are advisory. Do not read memory on a timeout alone.
+2. Pass MultiSourcePolicy(inventory, provider=provider, mode="enforce") from
+   moegambit.policy.multisource as the coordinator service policy. The trusted
+   inventory callback takes RecoveryFacts and returns the agreed StateVersion and
+   a complete list of Bundle objects. Group each weight with its master, moments
+   and counters. Validate job, owner, generation, epoch and layout before offering
+   LOCAL sources. LOCAL means a verified Keeper source in this integration.
+3. Exact bundles use the PEER wire mode. Partial expert groups revert as a unit
+   to the complete checkpoint. The risk provider receives proposed_sources and
+   stale_identities in quality_context. Only use a provider calibrated for these
+   mixtures. Missing evidence selects checkpoint restart or abort. Default mode
+   is audit-only. No source may change after the plan freezes.
+4. Register StagingResolver from moegambit.runtime.multisource with one CPU
+   loader per locator. A loader maps identity-to-descriptor to identity-to-data.
+   Register adapters.megatron.keeper.keeper_loader on the original owner host
+   with an adapter-specific extract function and a fresh token per epoch.
+   It requests one verified native shard over a local Unix socket and loads it
+   on CPU. Use job-private trusted storage. Never deserialize untrusted files.
+   A remote spare needs an explicit transport from the owner host.
+5. Reads begin after quiescence and overlap group rebuild. Only the main thread
+   can mutate model state or issue collectives. source_wait measures residual
+   wait after rebuild. Its timeout cannot interrupt a running Python I/O call.
+   Loaders must enforce deadlines and write only to epoch-private locations.
+   A failed load invalidates the attempt. Let the supervisor restart the job.
+
+## GPU validation
+
+Build in a Linux CUDA training container from the repository root.
+
+~~~bash
+export PYTHONPATH="$PWD/src:$PWD/Megatron-LM:${PYTHONPATH:-}"
+python3 -m vmm_checkpoint.build --output build/vmm_checkpoint.so
+export MEGATRON_HANG_CHECKPOINT_DIR="/personal/111result/vmm/${RUN_ID:?}"
+export MEGATRON_VMM_GENERATION="${RUN_ID}_${ATTEMPT:?}"
+export MEGATRON_VMM_PIPELINE=1
+~~~
+
+Use the same unique generation across ranks. Replace the torchrun training
+entry with `-m vmm_checkpoint.launch --library build/vmm_checkpoint.so Megatron-LM/pretrain_gpt.py`
+and retain training flags. This activates publication only. Disable reruns and
+optimizer-step parameter gather overlap. Keep optimizer saving enabled.
+The current port requires a compatible FP32 master layout. Do not enable on
+unverified auxiliary writer streams. Omit MEGATRON_HANG_CHECKPOINT_DIR and
+use the original training entry to disable VMM.
+
+Compare pipeline 0 and 1 on identical owner loss, verifying every recovered
+tensor and the next update against a reference. Compare sequential loaders
+against StagingResolver. Record materialization_seconds, pinned_staging_peak_bytes,
+group_rebuild, source_wait, time to first committed update, and healthy step time.
+Two regular pinned batches can coexist per Keeper (64 MiB each by default).
+Oversized tensors are staged individually. Total CPU memory also includes the
+materialized shard. Check failure during optimizer mutation, stale generation,
+dead Keeper, and unavailable checkpoint before scaling beyond one node.
+
+The bundled detector does not automatically terminate workers. The experiment
+still needs a workload-specific inventory, native-to-catalog extraction and
+supervisor wiring. No GPU recovery or speedup is implied by the CPU tests.
+
+## Same-host memory transport
+
+Set `memory=True` in `keeper_loader` on Linux to pass a memfd through the
+existing Unix socket after owner exit and commit verification. This one-shot
+transfer avoids shared storage but still uses GPU-to-host copies, serialization,
+and a digest pass. Budget host RAM for both the snapshot and serialized bytes.
+Use a fresh epoch after failure. The default file transport remains available.
+
+The built-in Adam extractor supports the layouts described below. Register a
+custom extractor for auxiliary state.
+The supervisor can call `moegambit.detection.diagnosis.recovery_route` with
+verified isolated ranks, device health and live Keepers. Its returned rank list
+identifies eligible local sources only. Keep the full failed set for planning.
+
+## Experimental device remap and supervision
+
+Rebuild the native library after updating. Run the isolated GPU smoke test with
+`PYTHONPATH=src python3 examples/vmm/check_remap.py` on a Linux CUDA host.
+The test exits its own child after publication and verifies FP32, BF16 and a
+strided view in a fresh context. Use a private job directory and the same GPU
+visibility on both processes. Keep enough file descriptors for all VMM segments.
+
+Set MEGATRON_VMM_REMAP=1 before launching the owner. Pass remap=(driver, device)
+to keeper_loader. The replacement imports read-only allocation handles and makes
+device-local copies. This requires extra GPU memory. The allocator does not
+adopt the old pointers for training. StagingResolver runs this loader on the
+calling thread while CPU reads run separately.
+
+With native Adam and remap, the loader projects the validated manifest onto
+the plan before importing allocations. The Keeper still transfers all file
+descriptors. The receiver closes unneeded descriptors without mapping them.
+A selected tensor may share a segment with unselected tensors, so mapped bytes
+and copied bytes differ. Identical references are copied once. A requested BF16
+parameter is derived from its FP32 master after copying. Pass stats={} to collect
+D2D bytes, reference count and mapped segment sizes. Use selective=False for the
+full path. Custom extractors always receive the full payload.
+
+The supervisor checks the selected local owners against the original eligibility
+list and rechecks device health and Keeper availability just before launch.
+If another process has already stopped or completed when an exit is reported,
+the supervisor returns investigate before trying to freeze unavailable ranks.
+
+The extractor now also supports BF16 derived from FP32 masters and distributed
+Adam slices named name@start:end (end exclusive). The target catalog must expose
+the identical ranges, fp32_master, moments and step. It does not reshard or
+reconstruct a whole parameter from a partial slice. DeepSpeed ZeRO 1/2 local
+restore requires every configured namespace for the owner at the requested step.
+
+control.supervisor.recover_once consumes one detector snapshot. A site adapter
+must implement isolation, survivor freeze, health probes, assignment preparation,
+replacement launch, survivor rebuild, first-step commit observation and terminal
+restart/abort. Launch and rebuild run concurrently. All calls must have bounded
+timeouts. Restart must fence any provisional replacements before resuming.
+The default launcher does not install this adapter automatically.
+
+## Validation suite
+
+Run on one Linux host with Python 3.10+, PyTorch with CUDA MemPool and NCCL,
+pytest, CUDA toolkit, C++17 and enough available GPU and host RAM. Set
+CUDA_VISIBLE_DEVICES to the allocated devices. Run once per host, without torchrun.
+
+    REJOIN=1 REPEATS=5 bash examples/vmm/run_validation.sh
+
+Omit REJOIN on single-GPU hosts. Output is under
+/personal/111result/moegambit_validation/$RUN_ID. Use a new ID for every run.
+A successful suite creates PASSED. Missing summaries or markers indicate an
+incomplete run. The harness removes its own temporary successful file exports.
+
+The single-GPU benchmark uses a new owner per trial and deterministic AdamW
+updates. Synthetic Megatron-style slice metadata exercises the extractor.
+Repetition zero warms up each arm. The timer starts with a ready replacement
+context and ends at synchronized device availability. It excludes process startup,
+post-recovery correctness checks and the next update. Compare file vs memfd,
+memfd vs pipeline (double buffering), remap vs batch (one stream fence per
+payload). Peak torch bytes excludes imported VMM mappings. Timings do not
+measure failure-free training overhead. Do not extrapolate to a cluster.
+
+The validation script adds a matched comparison of subset_full and
+subset_selective. Both batch device copies and time extraction of the same
+requested slices, including BF16 conversion. SUBSET_COUNT defaults to one
+eighth of COUNT rounded up. Use 0 to skip or COUNT for full coverage.
+Both arms check the next update against deterministic AdamW. Each row in
+bench/trials.jsonl reports copied and mapped bytes for device remap modes.
+Compare subset speed only against subset_full in bench/summary.json.
+
+The two-GPU test tears down the first NCCL group at a safe boundary before
+abrupt owner exit. It checks the replacement and survivor both see the expected
+second all-reduce result. Failure requests are reported as test failures.
+This does not exercise a hung collective, production relaunch, DeepSpeed
+training or distributed Megatron optimizer binding.
+
+## Experimental transfer scheduling
+
+Pass a coordinator-owned measure(identity, source) callback to MultiSourcePolicy.
+Return moegambit.policy.transfer.Route(lane, setup_us, transfer_us) from a frozen
+profile. Use one lane for sources sharing a bottleneck. Do not count a whole
+shard read per tensor. Charge the shard read once as locator setup. Include
+serialized main-thread work in the same lane. Missing profiles retain fixed
+selection. The default policy has no profiler. The greedy estimate ignores
+planning latency and contention across lanes. Validate against measured
+time to first committed update before enabling for a workload.
+
+Run the CPU-only synthetic example with PYTHONPATH=src python3 examples/vmm/bench_schedule.py.
+
+## DeepSpeed ZeRO-1 and ZeRO-2
+
+After isolating the owner, pin one committed snapshot per namespace until staging
+finishes. Register a unique locator per owner, holder, group and recovery epoch.
+Use the coordinator's expected version and transport generation. Pass the target
+group's tensor and scalar references in manifest order.
+
+```python
+from moegambit.adapters.deepspeed.zero2 import zero_replica_loader
+from moegambit.runtime.multisource import StagingResolver
+
+loader = zero_replica_loader(snapshot=snapshot, version=committed, owner=owner,
+    holder=holder, generation=generation, tensor_refs=tensors, scalar_refs=scalars)
+resolver = StagingResolver({locator: loader})
+```
+
+Use MEMORY_REPLICA sources with the group's exact optimizer identities.
+The loader produces detached CPU values and needs scratch space for one group
+per concurrent read. Keep live updates behind the existing recovery barrier.
+This adapter does not remap CUDA allocations or support ZeRO-3.

@@ -336,27 +336,22 @@ class DeepSpeedZero2Replica:
     def restore_local_snapshot(self, owner_rank: int, step: int) -> None:
         if not self.managers:
             raise DeepSpeedZero2Error("replica manager is not started")
-        failures = []
-        restored = []
+        if set(self.managers) != set(self._group_indices):
+            raise DeepSpeedZero2Error("incomplete optimizer replica groups")
+        pending = []
         for namespace, manager in self.managers.items():
-            try:
-                snapshot = manager.get_peer_snapshot(owner_rank, step)
-            except RuntimeError as exc:
-                failures.append(str(exc))
-                continue
+            snapshot = manager.get_peer_snapshot(owner_rank, step)
+            if snapshot.owner_rank != owner_rank or snapshot.step != step:
+                raise DeepSpeedZero2Error(f"wrong owner or step for {namespace}")
             indices = self._group_indices[namespace]
-            apply_optimizer_snapshot(
-                snapshot,
-                self._tensor_refs(indices),
-                self._scalar_refs(indices),
-                restore_expert=True,
-            )
-            restored.append(namespace)
-        if not restored:
-            raise DeepSpeedZero2Error(
-                f"no local replica for owner={owner_rank} step={step}: "
-                f"{failures}"
-            )
+            if not indices:
+                raise DeepSpeedZero2Error(f"empty group for {namespace}")
+            pending.append((snapshot, self._tensor_refs(indices), self._scalar_refs(indices)))
+        # Validate the entire restore before mutating the first group.
+        for snapshot, tensors, scalars in pending:
+            apply_optimizer_snapshot(snapshot, tensors, scalars, restore_expert=True, validate_only=True)
+        for snapshot, tensors, scalars in pending:
+            apply_optimizer_snapshot(snapshot, tensors, scalars, restore_expert=True)
 
     def wait_until_replicated(self, step: int) -> None:
         for manager in self.managers.values():
@@ -371,6 +366,9 @@ class DeepSpeedZero2Replica:
             snapshots[namespace] = manager.get_peer_snapshot(
                 manager.owner_to_receive, int(step)
             )
+            snapshot = snapshots[namespace]
+            if snapshot.owner_rank != manager.owner_to_receive or snapshot.step != int(step):
+                raise DeepSpeedZero2Error(f"wrong peer owner or step for {namespace}")
         return snapshots
 
     def tensor_refs_for_namespace(
@@ -388,3 +386,37 @@ class DeepSpeedZero2Replica:
             manager.stop_transport()
         self.managers.clear()
         self.manager = None
+
+
+def zero_replica_loader(*, snapshot, version, owner, holder, generation,
+                        tensor_refs, scalar_refs):
+    """Bind one pinned ZeRO group to a StagingResolver locator after quiescence."""
+    from moegambit.errors import StateUnavailable
+    from moegambit.state.catalog import StateSourceKind
+
+    # Capture layout on the training thread. Workers never touch the engine.
+    layout = [(r.identity, tuple(r.tensor.shape), r.tensor.dtype, r.is_expert)
+              for r in tensor_refs]
+    counters = [(r.identity, r.is_expert) for r in scalar_refs]
+
+    def read(entries):
+        import torch
+        if (not entries or snapshot.owner_rank != owner or snapshot.holder_rank != holder
+                or snapshot.step != version.committed_step or snapshot.generation != generation
+                or any(s.kind != StateSourceKind.MEMORY_REPLICA or s.version != version
+                       for s in entries.values())):
+            raise StateUnavailable("ZeRO replica source or version mismatch")
+        data = {}
+        tensors = []
+        for key, shape, dtype, expert in layout:
+            data[key] = torch.empty(shape, dtype=dtype, device="cpu")
+            tensors.append(OptimizerTensorRef(key, data[key], expert))
+        scalars = [OptimizerScalarRef(key, data, key, expert) for key, expert in counters]
+        if len(set(data).union(k for k, _ in counters)) != len(layout) + len(counters):
+            raise StateUnavailable("duplicate ZeRO identity")
+        apply_optimizer_snapshot(snapshot, tensors, scalars, restore_expert=True)
+        if not entries.keys() <= data.keys():
+            raise StateUnavailable("unknown ZeRO identity")
+        return {key: data[key] for key in entries}
+
+    return read

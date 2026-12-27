@@ -1,5 +1,7 @@
 """Dense recovery must not depend on expert state or its staleness policy."""
 
+import ast
+from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -84,10 +86,52 @@ def test_megatron_dense_checkpoint_is_recorded_without_expert_manifest(monkeypat
         ),
     )
     hooks = MegatronNativeHooks()
+    hooks.checkpoint_begin(0)
     hooks.checkpoint_pre_save(0, {})
     hooks.checkpoint_post_save("/tmp/checkpoints", 0)
     assert recorded == [("/tmp/checkpoints/iter_0000000", 0)]
     assert hooks._step_transaction.checkpoint_step == 0
+
+
+def test_legacy_checkpoint_commits_on_non_writing_expert_replica(monkeypatch, tmp_path):
+    from moegambit.adapters.megatron import integration
+    from moegambit.adapters.megatron.native_hooks import MegatronNativeHooks
+    from moegambit.core.step_transaction import StepTransaction
+
+    recorded = []
+    monkeypatch.setattr(integration, "get_runtime", lambda: SimpleNamespace(
+        record_checkpoint=lambda path, step: recorded.append((path, step))
+    ))
+    _fake_megatron_module(monkeypatch, "moe_integration", moegambit_is_initialized=lambda: False,
+                          moegambit_save_manifest=lambda *_: None)
+    hooks = MegatronNativeHooks()
+    hooks._step_transaction = StepTransaction(200)
+    path = Path(__file__).resolve().parents[2] / "Megatron-LM/megatron/training/checkpointing.py"
+    save = next(node for node in ast.parse(path.read_text()).body
+                if isinstance(node, ast.FunctionDef) and node.name == "save_checkpoint")
+    args = SimpleNamespace(async_save=False, use_dist_ckpt=False, save=str(tmp_path),
+                           ckpt_format="torch", use_distributed_optimizer=False)
+    context = {
+        "get_args": lambda: args, "time": lambda: 0, "on_save_checkpoint_start": lambda _: None,
+        "ft_integration": SimpleNamespace(on_checkpointing_start=lambda: None,
+                                          on_checkpointing_end=lambda **_: None),
+        "unwrap_model": lambda model: model,
+        "CheckpointType": SimpleNamespace(LEGACY="legacy", GLOBAL="global", LOCAL="local"),
+        "print_rank_0": lambda _: None, "get_rng_state": lambda _: None,
+        "get_rerun_state_machine": lambda: SimpleNamespace(state_dict=lambda **_: None),
+        "get_checkpoint_name": lambda *_, **__: str(tmp_path / "unused.pt"),
+        "maybe_save_dataloader_state": lambda *_: None,
+        "torch": SimpleNamespace(distributed=SimpleNamespace(
+            is_initialized=lambda: True, get_rank=lambda: 40, barrier=lambda: None)),
+        "mpu": SimpleNamespace(get_expert_data_parallel_rank=lambda: 1),
+        "is_last_rank": lambda: False, "logger": SimpleNamespace(debug=lambda _: None),
+        "megatron_hooks": hooks,
+        "generate_state_dict": lambda *_, **__: pytest.fail("EDP replica must skip shard writing"),
+    }
+    exec(compile(ast.Module(body=[save], type_ignores=[]), str(path), "exec"), context)
+    context["save_checkpoint"](200, None, None, None, 0)
+    assert recorded == [(str(tmp_path / "iter_0000200"), 200)]
+    assert hooks._step_transaction.checkpoint_step == 200
 
 
 def test_megatron_dense_guard_ignores_expert_gap(monkeypatch):

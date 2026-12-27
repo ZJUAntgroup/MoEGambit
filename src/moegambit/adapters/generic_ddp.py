@@ -95,6 +95,8 @@ class RebindableModel:
 
 @dataclass
 class _DDPContext:
+    peer_bucket_bytes: int = 0
+    batch_peer_options: bool = False
     module: Any = None
     optimizer: Any = None
     backend: str = "gloo"
@@ -870,6 +872,8 @@ class GenericDDPStateAdapter:
             raise StateUnavailable(
                 "serialized optimizer option exceeds the 1 MiB safety limit"
             )
+        if not length:
+            return b""
         if rank == source_rank:
             data = torch.tensor(list(payload or b""), dtype=torch.uint8, device=device)
         else:
@@ -1132,7 +1136,14 @@ class GenericDDPStateAdapter:
             raise StateUnavailable("peer catalog agreement requires initialized c10d")
         group = self._context.dp_group
         world_size = int(dist.get_world_size(group=group))
-        digest = catalog.manifest_digest()
+        # Catalog agreement alone cannot detect different broadcast roots or
+        # bucket boundaries. Agree on both before posting the first broadcast.
+        import hashlib
+        routes = tuple(sorted((key, src.locator) for key, src in sources.by_identity.items()
+                              if isinstance(src, StateSource) and src.kind is StateSourceKind.PEER))
+        contract = (catalog.manifest_digest(), self._context.peer_bucket_bytes,
+                    self._context.batch_peer_options, routes)
+        digest = hashlib.sha256(repr(contract).encode()).hexdigest()
         digest_bytes = bytes.fromhex(digest.removeprefix("sha256:"))
         device = self._collective_device(torch, dist, group)
         local = torch.tensor(
@@ -1158,15 +1169,116 @@ class GenericDDPStateAdapter:
         if rank_errors:
             raise StateUnavailable("; ".join(rank_errors))
 
+    def _peer_options(self, catalog, sources):
+        """Send scalar optimizer options in a single bounded message per donor."""
+        if not self._context.batch_peer_options:
+            return set()
+        torch = _require_torch()
+        dist = torch.distributed
+        groups = {}
+        for ref in sorted(catalog, key=lambda r: r.identity):
+            source = sources.for_ref(ref)
+            if (ref.kind is StateKind.OPTIMIZER_SCALAR and ref.tensor is None
+                    and isinstance(source, StateSource) and source.kind is StateSourceKind.PEER):
+                groups.setdefault(self._peer_rank(source), []).append(ref)
+        done = set()
+        for root, refs in groups.items():
+            if len(refs) < 2:
+                continue
+            payload = None
+            if dist.get_rank() == root:
+                # A zero-length frame tells all peers to use the scalar path.
+                frame = bytearray()
+                for ref in refs:
+                    encoded = pickle.dumps(ref.scalar_get(), protocol=pickle.HIGHEST_PROTOCOL)
+                    if len(frame) + len(encoded) + 4 > _MAX_SERIALIZED_SCALAR_BYTES:
+                        frame.clear()
+                        break
+                    frame.extend(len(encoded).to_bytes(4, "big"))
+                    frame.extend(encoded)
+                payload = bytes(frame)
+            data = self._broadcast_bytes(payload, source_rank=root, torch=torch, dist=dist,
+                                         group=self._context.dp_group)
+            if not data:
+                continue
+            offset = 0
+            options = []
+            for ref in refs:
+                size = int.from_bytes(data[offset:offset+4], "big")
+                offset += 4
+                if not size or offset + size > len(data) or ref.scalar_set is None:
+                    raise StateUnavailable("invalid optimizer option frame")
+                options.append(pickle.loads(data[offset:offset+size]))
+                offset += size
+            if offset != len(data):
+                raise StateUnavailable("trailing optimizer option data")
+            for ref, value in zip(refs, options):
+                ref.scalar_set(value)
+                done.add(ref.identity)
+        return done
+
+    def _peer_buckets(self, catalog, sources):
+        """Fuse small dense parameters and slots. Preserve the committed-buffer path."""
+        limit = self._context.peer_bucket_bytes
+        if not limit:
+            return set()
+        torch = _require_torch()
+        dist = torch.distributed
+        groups = {}
+        done = set()
+        for ref in sorted(catalog, key=lambda r: r.identity):
+            src = sources.for_ref(ref)
+            t = ref.tensor
+            if (not isinstance(src, StateSource) or src.kind is not StateSourceKind.PEER
+                    or ref.kind is StateKind.BUFFER or t is None):
+                continue
+            n = t.numel() * t.element_size()
+            if not 0 < n <= limit:
+                continue
+            key = self._peer_rank(src), t.device.type, t.dtype
+            groups.setdefault(key, []).append((ref, n))
+
+        def flush(root, batch):
+            if len(batch) < 2:
+                return
+            group = self._context.dp_group
+            device = self._collective_device(torch, dist, group)
+            donor = dist.get_rank() == root
+            lengths = [r.tensor.numel() for r in batch]
+            if donor:
+                packed = torch.cat([r.tensor.reshape(-1) for r in batch]).to(device)
+            else:
+                packed = torch.empty(sum(lengths), dtype=batch[0].tensor.dtype, device=device)
+            dist.broadcast(packed, src=root, group=group)
+            if not donor:
+                data = packed.to(batch[0].tensor.device)
+                for ref, part in zip(batch, data.split(lengths)):
+                    ref.tensor.copy_(part.view(ref.tensor.shape))
+            done.update(r.identity for r in batch)
+
+        for (root, _, _), items in groups.items():
+            batch, used = [], 0
+            for ref, n in items:
+                if used + n > limit:
+                    flush(root, batch)
+                    batch, used = [], 0
+                batch.append(ref)
+                used += n
+            flush(root, batch)
+        return done
+
     def restore(self, plan: RecoveryPlan, sources: StateSources) -> None:
         torch = _require_torch()
         optimizer_generation = self._planned_optimizer_generation(plan)
         self._materialize_optimizer_slots(plan)
         catalog = self.catalog()
         self._agree_catalog_before_transfer(catalog, plan, sources)
-        restored_identities = set()
         with torch.no_grad():
-            for ref in catalog:
+            restored_identities = self._peer_buckets(catalog, sources)
+            restored_identities.update(self._peer_options(catalog, sources))
+            for ref in sorted(catalog, key=lambda r: r.identity):
+                if ref.identity in restored_identities:
+                    continue
                 source = sources.for_ref(ref)
                 # Agreement above proves every source exists.
                 restored_identities.add(ref.identity)
@@ -1389,10 +1501,18 @@ def build_generic_ddp_adapter(
     module_rebuilder: Optional[Callable[[Any, Any], Any]] = None,
     module_setter: Optional[Callable[[Any], None]] = None,
     error_classifier: Optional[Callable[[BaseException], Any]] = None,
+    peer_bucket_bytes: int = 0,
+    batch_peer_options: bool = False,
 ) -> FrameworkAdapter:
     """Build a Generic DDP adapter around a module and its optimizer."""
 
+    if type(peer_bucket_bytes) is not int or peer_bucket_bytes < 0:
+        raise ValueError("peer_bucket_bytes must be a nonnegative integer")
+    if type(batch_peer_options) is not bool:
+        raise ValueError("batch_peer_options must be a boolean")
     context = _DDPContext(
+        peer_bucket_bytes=peer_bucket_bytes,
+        batch_peer_options=batch_peer_options,
         module=module,
         optimizer=optimizer,
         backend=backend,

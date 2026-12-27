@@ -715,13 +715,16 @@ class MegatronNativeHooks:
 
     # Checkpoint lifecycle ----------------------------------------------
 
+    def checkpoint_begin(self, iteration: int) -> None:
+        """Register the save on every participating rank before shard writes."""
+        self._step_transaction.begin_checkpoint(iteration)
+
     def checkpoint_pre_save(self, iteration: int, state_dict: Any) -> Any:
         from .moe_integration import (
             moegambit_is_initialized,
             moegambit_pre_save_checkpoint,
         )
 
-        self._step_transaction.begin_checkpoint(iteration)
         if not moegambit_is_initialized():
             return state_dict
         return moegambit_pre_save_checkpoint(iteration, state_dict)

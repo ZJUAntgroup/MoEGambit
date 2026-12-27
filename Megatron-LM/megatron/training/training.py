@@ -1359,7 +1359,10 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
     # on its DP-ring neighbor before optimizer.step() mutates that state.
     megatron_hooks.before_optimizer_step(args.curr_iteration)
     timers('optimizer', log_level=1).start(barrier=args.barrier_with_L1_time)
+    from . import hang_checkpoint
+    hang_checkpoint.begin_update()
     update_successful, grad_norm, num_zeros_in_grad = optimizer.step()
+    hang_checkpoint.updated(update_successful)
     timers('optimizer').stop()
     megatron_hooks.trace("optimizer_step_done", args.curr_iteration)
     if update_successful:
@@ -2316,6 +2319,12 @@ def train(
     megatron_hooks.initialize_training(model, args, optimizer, opt_param_scheduler)
 
     buffered_rollouts = None
+    from . import hang_checkpoint
+    if os.environ.get('MEGATRON_HANG_CHECKPOINT_DIR'):
+        if not os.environ.get('MEGATRON_VMM_GENERATION') or args.no_save_optim:
+            raise ValueError('VMM requires a generation and optimizer state')
+        hang_checkpoint.setup(args, model, optimizer, opt_param_scheduler)
+
     while iteration < args.train_iters:
         megatron_hooks.iteration_prologue(iteration)
         if args.profile and torch.distributed.get_rank() in args.profile_ranks:
@@ -2434,17 +2443,21 @@ def train(
         ft_integration.on_training_step_start()
 
         try:
-            (
-                loss_dict,
-                skipped_iter,
-                should_checkpoint,
-                should_exit,
-                exit_code,
-                grad_norm,
-                num_zeros_in_grad,
-            ) = train_step(
-                forward_step_func, train_data_iterator, model, optimizer, opt_param_scheduler, config, forward_backward_func
-            )
+            with hang_checkpoint.step(
+                iteration, args.consumed_train_samples, args.skipped_train_samples,
+                args.consumed_valid_samples, num_floating_point_operations_so_far,
+            ):
+                (
+                    loss_dict,
+                    skipped_iter,
+                    should_checkpoint,
+                    should_exit,
+                    exit_code,
+                    grad_norm,
+                    num_zeros_in_grad,
+                ) = train_step(
+                    forward_step_func, train_data_iterator, model, optimizer, opt_param_scheduler, config, forward_backward_func
+                )
         except RuntimeError as recovery_error:
             disposition = megatron_hooks.handle_train_step_error(
                 recovery_error, args=args, iteration=iteration
@@ -2643,6 +2656,7 @@ def train(
         if should_exit:
             break
 
+    hang_checkpoint.close()
     one_logger_utils.track_e2e_metrics()
 
     # Flush TensorBoard, WandB writers and one-logger.

@@ -163,3 +163,33 @@ def test_optimizer_snapshot_rejects_manifest_mismatch():
             [],
             restore_expert=False,
         )
+
+
+def test_zero_multisource_stages_only_detached_state():
+    from types import SimpleNamespace
+    from moegambit.adapters.deepspeed.zero2 import zero_replica_loader
+    from moegambit.errors import StateUnavailable
+    from moegambit.runtime.multisource import StagingResolver, stage
+    from moegambit.state.catalog import StateSource, StateSourceKind
+    from moegambit.state.version import StateVersion
+
+    live = torch.zeros(2)
+    refs = [zero2.OptimizerTensorRef("master", live, False)]
+    manifest, _, digest = zero2._manifest_for_refs(refs)
+    snapshot = zero2.OptimizerMemorySnapshot(
+        0, 1, 3, digest, manifest, {"step": 3},
+        [{"dtype": "torch.float32", "numel": 2, "byte_count": 8}],
+        {"torch.float32": torch.ones(2)})
+    version = StateVersion(3)
+    loader = zero_replica_loader(snapshot=snapshot, version=version, owner=0, holder=1,
+                                 generation=0, tensor_refs=refs,
+                                 scalar_refs=[zero2.OptimizerScalarRef("step", {}, "step", False)])
+    source = StateSource(StateSourceKind.MEMORY_REPLICA, version, "slot")
+    plan = SimpleNamespace(state_sources=dict(master=source, step=source))
+    with stage(StagingResolver({"slot": loader}).resolve(plan)) as finish:
+        result = finish().by_identity
+    assert result["step"] == 3 and result["master"].tolist() == [1, 1]
+    assert live.tolist() == [0, 0]
+    snapshot.step = 2
+    with pytest.raises(StateUnavailable):
+        loader(plan.state_sources)

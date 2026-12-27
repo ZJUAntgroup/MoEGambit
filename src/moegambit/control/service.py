@@ -97,6 +97,11 @@ class RecoveryCoordinatorService:
         self.replacement_provider = replacement_provider or (lambda payload: {})
         self.control_store = control_store or InMemoryControlStore()
         self.policy = policy or PeerOrCheckpointPolicy()
+        from ..policy.multisource import MultiSourcePolicy
+        if isinstance(self.policy, MultiSourcePolicy):
+            if source_planner is not None and source_planner is not self.policy:
+                raise ValueError("multi-source decisions must preserve the approved selection")
+            source_planner = self.policy
         self.source_planner = source_planner or DeterministicStateSourcePlanner()
         self.quality_feature_store = quality_feature_store
         self._assignments: Dict[Tuple[str, str, int], _FrozenAssignment] = {}

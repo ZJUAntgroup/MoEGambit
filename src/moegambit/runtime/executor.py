@@ -9,6 +9,7 @@ from ..control.coordinator import RecoveryAssignment
 from ..control.protocol import PROTOCOL_VERSION
 from ..errors import ContractViolation, ProtocolVersionMismatch
 from ..observability.events import RecoveryOutcome, RecoveryRecord
+from .multisource import stage
 from .lifecycle import RecoveryEpochTracker
 from .recovery_plan import RecoveryMode
 
@@ -127,30 +128,36 @@ class RecoveryExecutor:
                 "at_step": int(at_step),
             }
 
-        self.adapter.state.load_replacement_base(plan)
+        with stage(assignment.sources, timeout=plan.timeout_for("source_wait", 120)) as finish_reads:
+            self.adapter.state.load_replacement_base(plan)
 
-        with record.measure_phase("group_rebuild"):
-            topology = self.adapter.topology.rebuild(plan, assignment.store)
-            if topology.generation != plan.topology_generation:
-                raise ContractViolation(
-                    "rebuilt topology generation differs from frozen plan: "
-                    f"{topology.generation} != {plan.topology_generation}"
+            with record.measure_phase("group_rebuild"):
+                topology = self.adapter.topology.rebuild(plan, assignment.store)
+                if topology.generation != plan.topology_generation:
+                    raise ContractViolation(
+                        "rebuilt topology generation differs from frozen plan: "
+                        f"{topology.generation} != {plan.topology_generation}"
+                    )
+                self.adapter.topology.rebind(topology)
+                self.adapter.optimizer.rebind(topology)
+                observed_manifest = (
+                    topology.manifest_hash or topology.compute_manifest_hash()
                 )
-            self.adapter.topology.rebind(topology)
-            self.adapter.optimizer.rebind(topology)
-            observed_manifest = (
-                topology.manifest_hash or topology.compute_manifest_hash()
-            )
-            if observed_manifest != plan.group_manifest_hash:
-                raise ContractViolation(
-                    "rebuilt topology manifest differs from frozen plan: "
-                    f"{observed_manifest} != {plan.group_manifest_hash}"
-                )
-            topology_report = self.adapter.topology.validate(topology)
-            topology_report.raise_for_status()
+                if observed_manifest != plan.group_manifest_hash:
+                    raise ContractViolation(
+                        "rebuilt topology manifest differs from frozen plan: "
+                        f"{observed_manifest} != {plan.group_manifest_hash}"
+                    )
+                topology_report = self.adapter.topology.validate(topology)
+                topology_report.raise_for_status()
+
+            with record.measure_phase("source_wait"):
+                sources = finish_reads()
+            if plan.digest() != assignment.plan_digest:
+                raise ContractViolation("plan changed during staging")
 
         with record.measure_phase("state_restore"):
-            self.adapter.state.restore(plan, assignment.sources)
+            self.adapter.state.restore(plan, sources)
             state_report = self.adapter.state.validate_state(plan)
             state_report.raise_for_status()
 

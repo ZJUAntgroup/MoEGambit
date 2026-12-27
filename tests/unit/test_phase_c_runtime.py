@@ -552,3 +552,36 @@ def test_event_sink_error_has_traceback_and_cannot_undo_commit(caplog):
     assert any(record.exc_info and "publish recovery evidence" in record.message
                for record in caplog.records)
     assert "No space left on device" in caplog.text
+
+
+def test_cpu_read_overlaps_rebuild_after_quiesce(monkeypatch):
+    from threading import Event
+    from moegambit.runtime.multisource import StagingResolver
+
+    calls = []
+    adapter = _adapter(calls)
+    started, rebuilt = Event(), Event()
+    original = adapter.topology.rebuild
+
+    def read(entries):
+        assert ("quiesce", 1) in calls
+        started.set()
+        assert rebuilt.wait(3)
+        return {key: 42 for key in entries}
+
+    def rebuild(plan, store):
+        assert started.wait(3)
+        result = original(plan, store)
+        rebuilt.set()
+        return result
+
+    monkeypatch.setattr(adapter.topology, "rebuild", rebuild)
+    received = []
+    monkeypatch.setattr(adapter.state, "restore", lambda p, s: received.append(s.by_identity))
+    assignment = _assignment()
+    resolver = StagingResolver({"rank://0": read})
+    assignment = replace(assignment, sources=resolver.resolve(assignment.plan))
+    runtime = RecoveryRuntime(adapter, RuntimeConfig(enabled=True),
+                              coordinator=StaticRecoveryCoordinator(assignment))
+    assert runtime.on_distributed_error(_failure())
+    assert received == [{"parameter/a": 42}]
