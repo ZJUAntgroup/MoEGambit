@@ -1,0 +1,44 @@
+src/moegambit/runtime/multisource.py
+  s_3ec57997cf7838::t_37596e0fdb3a3c 3,75-82,90,94-96,98-99,123-129
+examples/deepspeed/bench_zero_staging.py
+  s_3ec57997cf7838::t_a3dba24b4b2fdc 1-93
+tests/test_zero2_memory_checkpoint.py
+  s_3ec57997cf7838::t_f2ffb86c28e207 51-52,82,91,129,139-144
+src/moegambit/replication/optimizer_memory.py
+  s_3ec57997cf7838::t_f2ffb86c28e207 529,573,879-886,905,951
+  s_3ec57997cf7838::t_37596e0fdb3a3c 992-993,996,1008,1026-1040
+README.md
+  s_3ec57997cf7838::t_269bbdfecde3d2 36-37
+README-zh.md
+  s_3ec57997cf7838::t_269bbdfecde3d2 35-36
+tests/unit/test_zero_staging.py
+  s_3ec57997cf7838::t_c649a190bcc5a3 80,112-147
+  s_3ec57997cf7838::t_32b4b056835710 1-79,81-111
+src/moegambit/adapters/deepspeed/zero2.py
+  s_3ec57997cf7838::t_37596e0fdb3a3c 397-407,411,413-427,429-436,438-440
+docs/MULTISOURCE.md
+  s_3ec57997cf7838::t_269bbdfecde3d2 190-191,193-239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "21a3a3aa387cda211de4d5daf01022e3c19e1381",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_269bbdfecde3d2": 114,
+    "t_37596e0fdb3a3c": 114,
+    "t_a3dba24b4b2fdc": 114,
+    "t_c649a190bcc5a3": 114,
+    "t_f2ffb86c28e207": 114
+  }
+}
