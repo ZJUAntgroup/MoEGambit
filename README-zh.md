@@ -38,6 +38,8 @@ DeepSpeed 单 rank 接管只等待指定的备用进程，整节点接管仍需�
 
 DeepSpeed 在校验当前层、固定主机内存时可[并行读取下一层专家分片](docs/MULTISOURCE.md#layer-prefetch-and-expert-restore-checks)。Megatron 在复制专家权重前检查专家分片和优化器状态。
 
+DeepSpeed AutoEP 支持实验性 [GPU 分层按需恢复](docs/MULTISOURCE.md#on-demand-gpu-expert-restore)。替换进程计算当前层时并行传输下一层，首次更新前所有 rank 确认恢复完成。[单卡 BF16 对照脚本](examples/deepspeed/bench_gpu_layer_restore.py)。
+
 ## 项目概览
 
 ShardMend 是面向分布式MoE与dense训练的选择性恢复runtime。发生fail-stop rank故障后，

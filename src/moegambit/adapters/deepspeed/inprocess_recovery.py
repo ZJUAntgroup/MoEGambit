@@ -20,6 +20,7 @@ _CONTROL_ORDINALS = {
     "optimizer_peer_restored": -15,
     "recovery_state_committed": -16,
     "optimizer_replica_started": -17,
+    "expert_layers_ready": -18,
 }
 
 

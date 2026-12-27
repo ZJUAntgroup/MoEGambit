@@ -323,3 +323,83 @@ success marker so a failed retry cannot reuse it when loading the full
 checkpoint. The normal recovery barrier still applies. The CPU regression
 tests in `tests/unit/test_layer_recovery.py` exercise malformed final shards
 and compare the next AdamW update with a reference optimizer.
+
+## On-demand GPU expert restore
+
+Set `MOEGAMBIT_GPU_LAYER_RESTORE=1` on **every training and spare node**
+to enable this experimental path for DeepSpeed AutoEP in-process replacement.
+The default is 0. No change to the checkpoint format is required. All ranks
+agree on the setting at checkpoint selection.
+
+* During checkpoint load, the adapter retains complete pinned CPU triples
+  (`w1`, `w2`, `w3`) for eligible local GroupedExperts modules. The
+  existing ZeRO parameter objects and their storage remain in place.
+  Missing keys still fail strict loading. Pageable layers use normal loading.
+* After peer state and optimizer restoration, a CUDA copy stream starts the
+  first deferred layer. Each expert call waits on its own event and schedules
+  the following layer. Recomputed activations reuse events. The first call
+  can therefore compute while the next layer transfers. Exporting a state
+  dict drains outstanding transfers before exposing weights.
+* The first optimizer step completes even unvisited layers and waits for
+  all ranks at the watcher's `expert_layers_ready` gate. A transfer error,
+  a changed recovery epoch or a failed gate prevents the update and requires
+  checkpoint restart. The launcher reports the abort. A successful handoff
+  removes the temporary hooks and releases pinned references.
+
+This implementation targets ZeRO-1/2 with separately saved FP32 masters and
+single-device eager execution. It leaves dense, universal, optimizer-offload
+and ZeRO-3 loading on their existing paths. When ZeRO is configured to
+reconstruct masters from low-precision weights, the adapter loads eagerly.
+If DeepSpeed unexpectedly tries this reconstruction after deferral, the load
+fails. The mechanism defers H2D transfers, so CPU checkpoint reads and
+optimizer restore still precede training. It does not reduce the model's
+resident GPU allocation. Keep enough host memory for pinned sources through
+the first update.
+
+### Single GPU validation
+
+Run on a BF16-capable CUDA GPU with PyTorch and the repository's DeepSpeed
+dependencies. No dataset or saved training checkpoint is needed.
+
+```bash
+export PYTHONPATH="$PWD/src:$PWD/DeepSpeed:${PYTHONPATH:-}"
+out=/personal/111result/shardmend/gpu_layer
+mkdir -p "$out"
+python3 -m pytest -q -rs tests/unit/test_gpu_layer_restore.py
+python3 examples/deepspeed/bench_gpu_layer_restore.py --layers 8 --repeats 9 \
+  > "$out/bench.json" 2> "$out/bench.log"
+cat "$out/bench.json"
+```
+
+The script compares standard state loading, nonblocking bulk H2D on the
+compute stream, and on-demand H2D. It uses synthetic BF16 weights, the
+GroupedExperts reference kernel, fixed host token counts and equal routing.
+It poisons destinations before each trial, rotates execution order after
+warm-up and checks weights, outputs and gradients exactly. CUDA events time
+the first layer and full forward. Wall time through backward includes the
+local transfer drain. Disk I/O, distributed coordination, ZeRO optimizer
+restore and the update itself are outside this benchmark.
+
+### Distributed validation
+
+Use the same code and settings on eight training nodes and one spare
+(8 GPUs each). Set `MASTER_ADDR` to the rank-0 address, `ELASTIC_WATCHER_ADDR`
+to the spare's address, `NODE_RANK` to 0–8 and `DATA_PATH` to the dataset prefix.
+Use a **fresh** run ID for each arm. The launcher can reset an existing case
+directory. Start with a dry run. Then set `DRY_RUN=0` and run once per arm
+with the same failure, data order and cache settings.
+
+```bash
+export RUN_ROOT=/personal/111result/shardmend/gpu_layer
+export TEST_MODE=hot_swap  # PP8/EP8 ZeRO-1, or combined for PP1/EP8 ZeRO-2
+export MOEGAMBIT_GPU_LAYER_RESTORE=1  # 0 for the eager arm
+export RUN_ID="${TEST_MODE}_gpu_layer_${MOEGAMBIT_GPU_LAYER_RESTORE}_01"
+export DRY_RUN=1
+bash examples/deepspeed/run_hot_spare.sh
+```
+
+Check the replacement log for `GPU_LAYER_RESTORE armed`, a positive layer
+count, `GPU_LAYER_RESTORE complete` and `GPU_LAYER_RESTORE fence complete`.
+An eager fallback must be recorded as such. Compare fault-to-first-committed-
+update latency, including the fence, and validate subsequent losses against
+the eager arm. TRAIN_READY precedes full materialization in this mode.

@@ -39,6 +39,8 @@ DeepSpeed single-rank takeover waits only for its assigned warm worker. Whole-no
 
 DeepSpeed can [prefetch the next expert layer](docs/MULTISOURCE.md#layer-prefetch-and-expert-restore-checks) during validation and host memory pinning. Megatron checks the expert sidecar and optimizer state before copying weights.
 
+Experimental [on-demand GPU restore](docs/MULTISOURCE.md#on-demand-gpu-expert-restore) overlaps the next AutoEP layer's transfer with computation on the replacement GPU. [Single-GPU BF16 benchmark](examples/deepspeed/bench_gpu_layer_restore.py).
+
 ## Overview
 
 ShardMend is a selective recovery runtime for distributed MoE and dense training.

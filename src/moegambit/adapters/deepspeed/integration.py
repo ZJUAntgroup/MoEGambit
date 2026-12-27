@@ -6,11 +6,13 @@ import logging
 import os
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from moegambit.core.step_transaction import (
+    FailureAction,
     FailureDecision,
     StepPhase,
     StepTransaction,
@@ -141,6 +143,9 @@ class DeepSpeedRecoveryRuntime:
         self.zero2 = None
         self._original_take_model_step = engine._take_model_step
         self._checkpoint_in_progress = False
+        self._layer_restore = None
+        self._layer_fence = None
+        self._layer_aborted = False
         self._step_lock = threading.RLock()
         self._recovery_freeze = threading.Event()
         self._peer_optimizer_state: dict[str, Any] | None = None
@@ -199,6 +204,9 @@ class DeepSpeedRecoveryRuntime:
                 phase_callback=self._report_rank_phase,
             )
             self._restore_inprocess_hybrid()
+            # A replacement engine was constructed at step zero. Only after
+            # validating the peer handoff can it snapshot the resume step.
+            self.step_transaction = StepTransaction(int(self.engine.global_steps))
         if self.zero2 is not None:
             initial_step = int(getattr(self.engine, "global_steps", 0))
             self.zero2.start(initial_step)
@@ -259,6 +267,10 @@ class DeepSpeedRecoveryRuntime:
                 f"replacement_env={self.settings.inprocess_replacement}"
             )
 
+        layer_mode = (
+            env_bool("MOEGAMBIT_GPU_LAYER_RESTORE", False)
+            and os.environ.get("MOEGAMBIT_MODEL_KIND", "moe").lower() == "moe"
+        )
         self._report_rank_phase("checkpoint_selection_start")
         tag = resolve_committed_checkpoint(
             self.settings.checkpoint_dir
@@ -275,16 +287,31 @@ class DeepSpeedRecoveryRuntime:
                 "failure_step": failure_step,
                 "checkpoint_tag": tag,
                 "checkpoint_step": checkpoint_step_value,
+                "gpu_layer_restore": layer_mode,
             },
         )
         self._report_rank_phase("checkpoint_selection_done")
 
         if is_replacement:
             self._report_rank_phase("replacement_checkpoint_restore_start")
-            load_path, _ = self.engine.load_checkpoint(
-                str(self.settings.checkpoint_dir),
-                tag=tag,
-            )
+            capture = nullcontext()
+            if layer_mode:
+                from .layer_restore import ExpertLayerRestore, supports_layer_restore
+
+                if supports_layer_restore(self.engine):
+                    from deepspeed.moe.ep_experts import GroupedExperts
+
+                    self._layer_restore = ExpertLayerRestore(
+                        self.engine.module, self.engine.device
+                    )
+                    capture = self._layer_restore.capture(self.engine.optimizer, GroupedExperts)
+            with capture:
+                load_path, _ = self.engine.load_checkpoint(
+                    str(self.settings.checkpoint_dir),
+                    tag=tag,
+                )
+            if self._layer_restore is not None and not self._layer_restore.count:
+                self._discard_layer_restore()
             if load_path is None:
                 raise RuntimeError(
                     "replacement could not load committed checkpoint "
@@ -369,6 +396,15 @@ class DeepSpeedRecoveryRuntime:
                 f"rank={rank} expected={failure_step} "
                 f"actual={final_local_step}"
             )
+        if self._layer_restore is not None:
+            self._layer_restore.arm()
+            logger.warning("GPU_LAYER_RESTORE armed layers=%d bytes=%d",
+                           self._layer_restore.count, self._layer_restore.nbytes)
+        elif layer_mode and is_replacement:
+            logger.warning("GPU_LAYER_RESTORE eager fallback: no eligible pinned layers")
+        if layer_mode:
+            # All ranks participate, even if the replacement had a cold cache.
+            self._layer_fence = (self.current_recovery_epoch, failure_step)
         self._report_rank_phase("recovery_state_commit_start")
         wait_for_inprocess_recovery_gate(
             "recovery_state_committed",
@@ -386,6 +422,8 @@ class DeepSpeedRecoveryRuntime:
             "model_kind": "dense" if dense else "moe",
             "checkpoint_step": checkpoint_step_value,
             "resume_step": failure_step,
+            "gpu_layer_fence_pending": layer_mode,
+            "local_deferred_layers": self._layer_restore.count if self._layer_restore else 0,
             "expert_staleness": 0 if dense else failure_step - checkpoint_step_value,
             "rollback_steps": 0,
             "survivor_state": "resident_cuda",
@@ -481,6 +519,8 @@ class DeepSpeedRecoveryRuntime:
             raise RuntimeError(
                 "replacement rank cannot enter the survivor rebuild path"
             )
+        if self._layer_fence is not None:
+            raise RuntimeError("new recovery before expert restore commit requires restart")
         actual_step = int(getattr(self.engine, "global_steps", -1))
         if actual_step != int(step):
             raise RuntimeError(
@@ -565,6 +605,31 @@ class DeepSpeedRecoveryRuntime:
                 )
             raise
 
+    def _discard_layer_restore(self):
+        if self._layer_restore is not None:
+            self._layer_restore.close()
+            self._layer_restore = None
+
+    def _finish_layer_restore(self, step: int) -> None:
+        from .inprocess_recovery import wait_for_inprocess_recovery_gate
+
+        if self._layer_aborted:
+            raise RuntimeError("cannot update after a failed expert restore")
+        if self._layer_fence != (self.current_recovery_epoch, step):
+            raise RuntimeError("expert restore epoch or resume step changed")
+        if self._layer_restore is not None:
+            self._layer_restore.complete()
+        wait_for_inprocess_recovery_gate(
+            "expert_layers_ready",
+            metadata={"epoch": self.current_recovery_epoch, "step": step},
+        )
+        self._layer_restore = None
+        self._layer_fence = None
+        logger.warning("GPU_LAYER_RESTORE fence complete epoch=%d step=%d",
+                       self.current_recovery_epoch, step)
+        if self.recovery_contract is not None:
+            self.recovery_contract["gpu_layer_fence_pending"] = False
+
     def _install_optimizer_step_hook(self) -> None:
         runtime = self
 
@@ -579,6 +644,8 @@ class DeepSpeedRecoveryRuntime:
                 break
             try:
                 before = int(getattr(runtime.engine, "global_steps", 0))
+                if runtime._layer_fence is not None:
+                    runtime._finish_layer_restore(before)
                 if runtime.step_transaction.committed_step != before:
                     runtime.step_transaction = StepTransaction(before)
                     if runtime.zero2 is not None:
@@ -668,6 +735,22 @@ class DeepSpeedRecoveryRuntime:
             self, "_last_failure_id", None
         ):
             return self.last_failure_decision
+        if self._layer_fence is not None:
+            self._layer_aborted = True
+            decision = FailureDecision(
+                FailureAction.CHECKPOINT_RESTART,
+                self.recovery_contract["checkpoint_step"],
+                decision.phase,
+                decision.optimizer_dirty,
+                "expert transfer or first recovery step failed before the update fence",
+            )
+            try:
+                self._report_rank_event(
+                    "rank_recovery_failed", epoch=self._layer_fence[0],
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:
+                logger.exception("could not abort the pending expert restore")
         self._last_failure_id = id(exc)
         self.last_failure_decision = decision
         logger.error(
@@ -697,7 +780,11 @@ class DeepSpeedRecoveryRuntime:
         return self._record_training_failure(exc)
 
     def close(self) -> None:
-        self.engine._take_model_step = self._original_take_model_step
+        if self._layer_fence is not None and not self._layer_aborted:
+            self._record_training_failure(RuntimeError("closed before expert restore commit"))
+        self._discard_layer_restore()
+        if not self._layer_aborted:
+            self.engine._take_model_step = self._original_take_model_step
         if self.zero2 is not None:
             self.zero2.close()
 
@@ -728,7 +815,11 @@ def attach_engine(engine: Any) -> DeepSpeedRecoveryRuntime | None:
     runtime = DeepSpeedRecoveryRuntime(engine, settings)
     if settings.inprocess_recovery and settings.inprocess_replacement:
         runtime._report_rank_phase("replacement_runtime_attach_start")
-    runtime.start()
+    try:
+        runtime.start()
+    except BaseException:
+        runtime._discard_layer_restore()
+        raise
     if settings.inprocess_recovery and settings.inprocess_replacement:
         runtime._report_rank_phase("replacement_runtime_attach_done")
     engine._moegambit_runtime = runtime
