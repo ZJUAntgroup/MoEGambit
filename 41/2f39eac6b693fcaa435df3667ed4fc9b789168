@@ -1,0 +1,52 @@
+README-zh.md
+  s_3ec57997cf7838::t_012f4ba306615d 41-42
+tests/unit/test_gpu_layer_restore.py
+  s_3ec57997cf7838::t_5119e529fba90e 1-244,249-268
+  s_3ec57997cf7838::t_038ac6cd3b83e5 304-347
+  s_3ec57997cf7838::t_86d4d4adf0d3dd 245-248
+  s_3ec57997cf7838::t_5fe67a4ba99055 269-303
+docs/MULTISOURCE.md
+  s_3ec57997cf7838::t_012f4ba306615d 326-405
+README.md
+  s_3ec57997cf7838::t_012f4ba306615d 42-43
+examples/deepspeed/bench_gpu_layer_restore.py
+  s_3ec57997cf7838::t_70c9b6a38d43a2 1-129
+src/moegambit/adapters/deepspeed/integration.py
+  s_3ec57997cf7838::t_661a6355cf8da5 9,146-147,207-209,270-273,290,297-314,399-407,425-426,522-523,608-615,618-627,630-632,647-648,785
+  s_3ec57997cf7838::t_5fe67a4ba99055 15,148,616-617,738-753,783-784,786-787,818-822
+  s_3ec57997cf7838::t_038ac6cd3b83e5 628-629
+src/moegambit/adapters/deepspeed/inprocess_recovery.py
+  s_3ec57997cf7838::t_661a6355cf8da5 23
+src/moegambit/adapters/deepspeed/layer_restore.py
+  s_3ec57997cf7838::t_57293de56ec956 1-21,23-71,74-80,83-96,98-109,112-119,121,123-152,155,158-182,184-188,193-200,204-209,211-228
+  s_3ec57997cf7838::t_5fe67a4ba99055 22,81,97,110-111,153-154,156-157,201-203,210
+  s_3ec57997cf7838::t_038ac6cd3b83e5 72-73,82,120,122,183,189-192
+test_deepspeed_hotspare_replace.sh
+  s_3ec57997cf7838::t_661a6355cf8da5 194,408
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "412f39eac6b693fcaa435df3667ed4fc9b789168",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_012f4ba306615d": 118,
+    "t_038ac6cd3b83e5": 118,
+    "t_5119e529fba90e": 118,
+    "t_57293de56ec956": 118,
+    "t_5fe67a4ba99055": 118,
+    "t_661a6355cf8da5": 118,
+    "t_70c9b6a38d43a2": 118,
+    "t_86d4d4adf0d3dd": 118
+  }
+}
