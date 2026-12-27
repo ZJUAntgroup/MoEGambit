@@ -237,3 +237,42 @@ resolution, thread dispatch, verification and materialization. One warm-up
 per arm and correctness checks are excluded. The script checks all selected
 values and the next AdamW update for the first selected bundle. It does not
 time checkpoint capture, network transfer, CUDA, or distributed restart.
+
+## Warm replacement and group rebuild
+
+DeepSpeed's resident launcher uses the assignment scope to decide which ready
+files to wait for. A rank replacement needs its assigned local worker. A node
+replacement needs the entire local pool. A zero readiness timeout takes one
+snapshot before falling back to cold launch. Each activation consumes the pool.
+Only the selected process enters training for a single-rank assignment.
+Unselected siblings are retired when the launcher observes that assignment.
+
+In the Qwen3 MoE workload, the assigned logical rank determines pipeline stage
+and expert shard. A different pipeline stage forces model reconstruction in the
+warm process. Changing only the expert coordinate preserves compatible model
+layers and discards the prefetched expert cache. Stopping prefetch closes the
+publication gate before activation. A disk read can finish in the background
+but cannot publish more layers after the gate closes.
+
+From the repository root, run the CPU readiness benchmark:
+
+```bash
+PYTHONPATH=src python3 examples/deepspeed/bench_standby_ready.py --workers 8 --delay-ms 300 --repeats 11
+```
+
+This uses synthetic ready files and an inert process handle with the actual
+agent activation method. Each arm has one warm-up. The script alternates arm
+order and prints raw samples plus medians for all-ready and delayed-rank cases.
+The timer ends at activation publication. It excludes polling by the worker,
+GPU initialization, process-group rebuild, state loading and training.
+For cluster measurements, compare the agent's ready_wait_s and
+recovery_command_to_activate_s with time to the next global commit.
+
+For Megatron selective group reuse, use the same code on all ranks and the
+watcher. Retention checks c10d rank mappings and rejects active coalescing
+before detaching groups. When ordinal barriers are enabled, groups larger
+than 16 members carry a digest of the complete rank sequence. A conflicting
+manifest, changed quorum or timed-out barrier cannot be repaired by retrying
+the same ID. Start a fresh recovery epoch. Prearmed replacements also verify
+the expected recovery epoch, process-group generation and replacement rank
+before opening the rebuild store.

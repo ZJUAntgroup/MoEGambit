@@ -227,11 +227,21 @@ def _worker(args: argparse.Namespace, training_args: Sequence[str]) -> int:
         environment = activation.get("environment", {})
         if not isinstance(environment, dict):
             raise ValueError("standby activation environment is not a map")
+        logical_node = int(activation["logical_node"])
+        rank = logical_node * args.num_workers + args.local_rank
+        if not 0 <= rank < args.world_size:
+            raise ValueError("standby rank outside training world")
+        expected = {"MOEGAMBIT_RECOVERY_EPOCH": activation["epoch"],
+                    "LOCAL_WORLD_SIZE": args.num_workers}
+        if activation.get("target_local_rank") is not None:
+            expected.update(RANK=rank, LOCAL_RANK=args.local_rank, WORLD_SIZE=args.world_size,
+                            MOEGAMBIT_RECOVERY_FAILED_RANK=rank)
+        for key, value in expected.items():
+            if key in environment and str(environment[key]) != str(value):
+                raise ValueError(f"standby activation mismatch: {key}")
         os.environ.update(
             {str(key): str(value) for key, value in environment.items()}
         )
-        logical_node = int(activation["logical_node"])
-        rank = logical_node * args.num_workers + args.local_rank
         os.environ.update(
             {
                 "RANK": str(rank),
@@ -326,7 +336,6 @@ def _launcher(args: argparse.Namespace, training_args: Sequence[str]) -> int:
     control_dir = Path(args.control_dir)
     control_dir.mkdir(parents=True, exist_ok=True)
     children: list[subprocess.Popen] = []
-    child_local_ranks: dict[subprocess.Popen, int] = {}
     stopping = False
 
     def stop(_signum=None, _frame=None) -> None:
@@ -368,43 +377,36 @@ def _launcher(args: argparse.Namespace, training_args: Sequence[str]) -> int:
         ]
         child = subprocess.Popen(command, env=os.environ.copy())
         children.append(child)
-        child_local_ranks[child] = local_rank
 
     ready_logged = False
     try:
         while not stopping:
+            activation = _read_json(control_dir / f"activate_{args.session_id}.json")
+            if (activation is not None and activation.get("session_id") == args.session_id
+                    and activation.get("target_local_rank") is not None):
+                # Only the selected worker joins this epoch.
+                target = int(activation["target_local_rank"])
+                if not 0 <= target < args.num_workers:
+                    raise ValueError("standby target outside local pool")
+                chosen = children[target]
+                for child in children:
+                    if child is not chosen and child.poll() is None:
+                        child.terminate()
+                while not stopping:
+                    for child in children:
+                        if child is not chosen:
+                            child.poll()
+                    code = chosen.poll()
+                    if code is not None:
+                        return code
+                    time.sleep(0.1)
+                return 143
             return_codes = [child.poll() for child in children]
             failed = [
-                code
-                for code in return_codes
-                if code is not None and code != 0
+                code for code in return_codes if code is not None and code != 0
             ]
             if failed:
-                _terminate_children(children)
                 return int(failed[0])
-            activation = _read_json(
-                control_dir / f"activate_{args.session_id}.json"
-            )
-            target_local_rank = (
-                int(activation["target_local_rank"])
-                if activation is not None
-                and activation.get("target_local_rank") is not None
-                else None
-            )
-            if target_local_rank is not None:
-                target = next(
-                    (
-                        child
-                        for child, local_rank in child_local_ranks.items()
-                        if local_rank == target_local_rank
-                    ),
-                    None,
-                )
-                if target is not None and target.poll() == 0:
-                    _terminate_children(
-                        [child for child in children if child is not target]
-                    )
-                    return 0
             if all(code == 0 for code in return_codes):
                 return 0
 
@@ -437,8 +439,7 @@ def _launcher(args: argparse.Namespace, training_args: Sequence[str]) -> int:
                     ready_logged = True
             time.sleep(0.2)
     finally:
-        if stopping:
-            _terminate_children(children)
+        _terminate_children(children)
     return 143
 
 

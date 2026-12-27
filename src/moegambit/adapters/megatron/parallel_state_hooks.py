@@ -7,6 +7,7 @@ registry manipulation lives here.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from typing import Any, Callable, Optional
@@ -69,6 +70,8 @@ class MegatronParallelStateHooks:
             )
         if group not in world.pg_map or group not in world.pg_names:
             raise RuntimeError("[elastic] retained process group is not registered")
+        if group in getattr(world, "pg_coalesce_state", {}):
+            raise RuntimeError("[elastic] cannot retain group during collective coalescing")
         return {
             "group": group,
             "pg_map": world.pg_map[group],
@@ -167,7 +170,13 @@ class MegatronParallelStateHooks:
             if group in seen:
                 raise RuntimeError("[elastic] duplicate registered group in manifest")
             seen.add(group)
-            candidates.append((spec["signature"], self._snapshot_registered_group(torch_module, group)))
+            snapshot = self._snapshot_registered_group(torch_module, group)
+            membership = snapshot.get("pg_group_ranks")
+            # torch.distributed.new_group sorts the supplied global ranks.
+            expected = {rank: i for i, rank in enumerate(sorted(ranks))}
+            if len(expected) != len(ranks) or membership != expected:
+                raise RuntimeError("[elastic] retained group membership differs from manifest")
+            candidates.append((spec["signature"], snapshot))
 
         for signature, snapshot in candidates:
             self._detach_registered_group(torch_module, snapshot)
@@ -321,6 +330,10 @@ class MegatronParallelStateHooks:
         else:
             result["group_first_rank"] = ranks_list[0]
             result["group_last_rank"] = ranks_list[-1]
+            # Preserve the compact wire format for large EP/DP groups while
+            # binding the manifest to every member, including interior ranks.
+            members = ",".join(map(str, ranks_list)).encode("ascii")
+            result["group_ranks_digest"] = hashlib.sha256(members).hexdigest()
         return result
 
     def _wait_ordinal(

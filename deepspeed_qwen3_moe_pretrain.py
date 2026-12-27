@@ -708,6 +708,10 @@ def prepare_standby(
             packed_prefetcher.start()
     _STANDBY_CACHE = {
         "signature": signature,
+        "stage": stage_id,
+        "expert_rank": standby_expert_rank,
+        "pp": args.pipeline_parallel_size,
+        "ep": args.expert_parallel_size,
         "config": config,
         "use_grouped_mm": use_grouped_mm,
         "model": model,
@@ -753,15 +757,31 @@ def activate_standby(
     epoch: int,
 ) -> dict[str, Any]:
     """Freeze the resident worker's CPU cache before distributed startup."""
+    global _STANDBY_CACHE
     cache = _STANDBY_CACHE
-    prefetcher = (
-        cache.get("packed_expert_prefetcher")
-        if cache is not None
-        else None
-    )
-    if prefetcher is None:
+    if cache is None:
         return {"packed_cache_enabled": False}
-    snapshot = prefetcher.stop(timeout=0.25)
+    actual_rank, stage, _, expert = standby_packed_expert_coordinates(
+        logical_node, local_rank, int(os.environ["LOCAL_WORLD_SIZE"]),
+        cache["pp"], cache["ep"],
+    )
+    if actual_rank != rank:
+        raise ValueError("standby assignment rank mismatch")
+    prefetcher = cache.get("packed_expert_prefetcher")
+    stage_hit = stage == cache["stage"]
+    expert_hit = stage_hit and expert == cache["expert_rank"]
+    snapshot = (prefetcher.stop(timeout=0, discard=not expert_hit)
+                if prefetcher is not None else None)
+    if not stage_hit:
+        # Rebuild on the warm CUDA context. Release the wrong stage before
+        # creating any replacement layers so two stages never coexist.
+        _STANDBY_CACHE = None
+    if not expert_hit and prefetcher is not None:
+        cache["packed_expert_prefetcher"] = None
+    if snapshot is None or not expert_hit:
+        return {"packed_cache_enabled": False, "model_cache_hit": stage_hit,
+                "expected_stage": cache["stage"], "assigned_stage": stage,
+                "expected_expert": cache["expert_rank"], "assigned_expert": expert}
     log(
         "STANDBY_PACKED_CACHE "
         f"tag={snapshot.get('tag')} files={snapshot.get('files')} "

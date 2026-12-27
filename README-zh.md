@@ -34,6 +34,8 @@ ShardMend（原 MoEGambit）保留了 Python 包名 `moegambit`、`MOEGAMBIT_*` 
 
 DeepSpeed ZeRO-1/2 支持[按需读取主机副本](docs/MULTISOURCE.md#selective-host-staging)。同一批请求只校验一次完整副本，再复制指定张量。[CPU 对照脚本](examples/deepspeed/bench_zero_staging.py)同时检查恢复后的下一步 AdamW 更新。
 
+DeepSpeed 单 rank 接管只等待指定的备用进程，整节点接管仍需所有本地进程就绪。参见[预热基准与通信组校验](docs/MULTISOURCE.md#warm-replacement-and-group-rebuild)。
+
 ## 项目概览
 
 ShardMend 是面向分布式MoE与dense训练的选择性恢复runtime。发生fail-stop rank故障后，

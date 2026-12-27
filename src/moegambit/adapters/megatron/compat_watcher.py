@@ -1009,7 +1009,7 @@ class ElasticWatcher:
             return dict(self.peer_sync_endpoints[peer_id])
 
     def _wait_for_ordinal_barrier(self, barrier_id, rank, min_count, timeout, msg):
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         with self.phase_cv:
             state = self.ordinal_barriers.setdefault(
                 barrier_id,
@@ -1024,6 +1024,17 @@ class ElasticWatcher:
                     "released_logged": False,
                 },
             )
+            world = self.training_nnodes * self.nproc_per_node
+            members = msg.get("group_ranks")
+            # Group construction uses a WORLD barrier, whereas a subgroup's
+            # first collective waits only for that group's logical ranks.
+            eligible = 0 <= rank < world and 0 < min_count <= world
+            if isinstance(members, list) and len(members) == min_count:
+                eligible = eligible and rank in members
+            if not eligible or state.get("timed_out") or self.fallback_initiated:
+                state["mismatch_logged"] = True
+                self.phase_cv.notify_all()
+                return len(state["arrived"]), [], sorted(state["arrived"]), False
             if rank not in state["arrived"]:
                 state["last_progress"] = time.time()
             state["arrived"].add(rank)
@@ -1050,6 +1061,7 @@ class ElasticWatcher:
                     "group_ranks",
                     "group_first_rank",
                     "group_last_rank",
+                    "group_ranks_digest",
                     "group_timeout_seconds",
                     "group_ordinal",
                     "barrier_stage",
@@ -1057,8 +1069,13 @@ class ElasticWatcher:
                 )
                 if k in msg
             }
-            state["manifest_by_rank"][rank] = json.dumps(manifest, sort_keys=True)
-            manifest_ok = len(set(state["manifest_by_rank"].values())) <= 1
+            encoded = json.dumps(manifest, sort_keys=True)
+            # Compare each arrival once. A retry must never erase a divergence
+            # or change the quorum after another participant has joined.
+            expected = state.setdefault("expected_manifest", encoded)
+            state["manifest_by_rank"][rank] = encoded
+            manifest_ok = (not state["mismatch_logged"] and encoded == expected
+                           and min_count == state["min_count"])
             if not manifest_ok and not state["mismatch_logged"]:
                 state["mismatch_logged"] = True
                 sample = {
@@ -1070,7 +1087,8 @@ class ElasticWatcher:
                     barrier_id,
                     sample,
                 )
-            self.phase_cv.notify_all()
+            if not manifest_ok or len(state["arrived"]) >= min_count:
+                self.phase_cv.notify_all()
 
             if not manifest_ok:
                 return len(state["arrived"]), [], sorted(state["arrived"]), False
@@ -1085,8 +1103,10 @@ class ElasticWatcher:
                         expected = list(range(min_count))
                     missing = [r for r in expected if r not in state["arrived"]]
                     return len(arrived), missing, arrived, True
-                remaining = deadline - time.time()
-                if remaining <= 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or state.get("timed_out"):
+                    state["timed_out"] = True
+                    self.phase_cv.notify_all()
                     arrived = sorted(state["arrived"])
                     group_ranks = msg.get("group_ranks")
                     if isinstance(group_ranks, list) and len(group_ranks) == min_count:
@@ -1111,7 +1131,7 @@ class ElasticWatcher:
                     return len(arrived), missing, arrived, True
                 self.phase_cv.wait(timeout=min(remaining, 1.0))
 
-                if len(set(state["manifest_by_rank"].values())) > 1:
+                if state["mismatch_logged"]:
                     return (
                         len(state["arrived"]),
                         [],

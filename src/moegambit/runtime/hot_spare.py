@@ -1743,7 +1743,7 @@ class AgentSupervisor:
         )
 
     def _resident_ready_snapshot(
-        self,
+        self, target_local_rank: int | None = None,
     ) -> tuple[list[Mapping[str, Any]], list[int]]:
         if (
             self._resident_control_dir is None
@@ -1753,7 +1753,9 @@ class AgentSupervisor:
             return [], []
         ready: list[Mapping[str, Any]] = []
         missing: list[int] = []
-        for local_rank in range(self._resident_num_workers):
+        ranks = (range(self._resident_num_workers) if target_local_rank is None
+                 else (target_local_rank,))
+        for local_rank in ranks:
             path = (
                 self._resident_control_dir
                 / (
@@ -1770,7 +1772,8 @@ class AgentSupervisor:
                 not isinstance(value, dict)
                 or value.get("session_id")
                 != self._resident_session_id
-                or int(value.get("local_rank", -1)) != local_rank
+                or type(value.get("local_rank")) is not int
+                or value["local_rank"] != local_rank
             ):
                 missing.append(local_rank)
                 continue
@@ -2036,18 +2039,20 @@ class AgentSupervisor:
         ):
             return False
 
+        if self._resident_num_workers <= 0:
+            raise RuntimeError("empty resident pool")
+        if target_local_rank is not None and not 0 <= target_local_rank < self._resident_num_workers:
+            raise ValueError("invalid resident target")
+        required = self._resident_num_workers if target_local_rank is None else 1
+        started = time.monotonic()
         wait_seconds = float(
             os.environ.get(
                 "MOEGAMBIT_STANDBY_READY_TIMEOUT",
                 "30",
             )
         )
-        deadline = time.monotonic() + max(0.0, wait_seconds)
-        ready: list[Mapping[str, Any]] = []
-        missing: list[int] = list(
-            range(self._resident_num_workers)
-        )
-        while time.monotonic() <= deadline:
+        deadline = started + max(0.0, wait_seconds)
+        while True:
             if process.poll() is not None:
                 logger.error(
                     "resident standby failed before activation code=%d\n%s",
@@ -2057,16 +2062,19 @@ class AgentSupervisor:
                 self._resident_process = None
                 self._resident_failed = True
                 return False
-            ready, missing = self._resident_ready_snapshot()
-            if len(ready) == self._resident_num_workers:
+            ready, missing = self._resident_ready_snapshot(target_local_rank)
+            if len(ready) == required:
                 break
-            time.sleep(0.2)
-        if len(ready) != self._resident_num_workers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+        if len(ready) != required:
             logger.error(
-                "resident standby is not fully ready; ready=%d/%d "
+                "required standby workers unavailable; ready=%d/%d "
                 "missing_local_ranks=%s after %.1fs; using cold launch",
                 len(ready),
-                self._resident_num_workers,
+                required,
                 missing,
                 wait_seconds,
             )
@@ -2116,11 +2124,12 @@ class AgentSupervisor:
             self.process = process
         command_delay = self._recovery_command_delay(epoch)
         logger.warning(
-            "activated resident standby workers=%d/%d "
+            "activated resident standby workers=%d/%d ready_wait_s=%.4f "
             "physical_node=%d logical_node=%d epoch=%d "
             "target_local_rank=%s%s",
             len(ready),
-            self._resident_num_workers,
+            required,
+            time.monotonic() - started,
             self.physical_node,
             logical_node,
             epoch,

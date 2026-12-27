@@ -278,7 +278,7 @@ def elastic_refresh_prearmed_standby_assignment():
 
     assignment_path = os.environ.get("ELASTIC_SPARE_ASSIGNMENT_FILE")
     timeout = float(os.environ.get("ELASTIC_STANDBY_ASSIGNMENT_TIMEOUT_SECONDS", "30"))
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     assignment = None
     next_sidecar_prefetch = 0.0
     logger.warning(
@@ -287,7 +287,7 @@ def elastic_refresh_prearmed_standby_assignment():
         assignment_path,
         timeout,
     )
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             with open(assignment_path, "r", encoding="utf-8") as assignment_file:
                 assignment = json.load(assignment_file)
@@ -316,6 +316,10 @@ def elastic_refresh_prearmed_standby_assignment():
         "CUDA_VISIBLE_DEVICES",
     )
     mismatches = []
+    # Reject stale files before touching the process environment or TCPStore.
+    for key in ("ELASTIC_RECOVERY_EPOCH", "ELASTIC_PG_GENERATION", "ELASTIC_REPLACEMENT_RANK"):
+        if key in os.environ and str(assignment.get(key)) != os.environ[key]:
+            mismatches.append(f"{key} missing or changed")
     for key in immutable:
         if key in assignment and str(assignment[key]) != os.environ.get(key):
             mismatches.append(

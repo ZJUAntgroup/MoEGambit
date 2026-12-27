@@ -1,4 +1,5 @@
 import ast
+import pytest
 import json
 import os
 import tempfile
@@ -719,6 +720,16 @@ def test_prearmed_assignment_refreshes_only_dynamic_recovery_metadata():
             },
             clear=False,
         ):
+            assignment = json.loads(assignment_path.read_text())
+            for field in ("ELASTIC_RECOVERY_EPOCH", "ELASTIC_PG_GENERATION", "ELASTIC_REPLACEMENT_RANK"):
+                os.environ[field] = "1"
+                assignment[field] = "1"
+            for field in ("ELASTIC_RECOVERY_EPOCH", "ELASTIC_PG_GENERATION", "ELASTIC_REPLACEMENT_RANK"):
+                assignment_path.write_text(json.dumps(dict(assignment, **{field: "0"})))
+                with pytest.raises(RuntimeError, match=field):
+                    namespace["elastic_refresh_prearmed_standby_assignment"]()
+                assert namespace["_PREARMED_STANDBY_RUNTIME"]["summary"]["te_status"] == "imported"
+            assignment_path.write_text(json.dumps(assignment))
             result = namespace[
                 "elastic_refresh_prearmed_standby_assignment"
             ]()
@@ -1430,3 +1441,49 @@ def test_pipeline_p2p_diagnostics_are_recovery_gated_and_non_blocking():
     p2p_call = communicate_source.index("p2p_reqs = p2p_func(")
     returned_trace = communicate_source.index('"pipeline_p2p_returned"', p2p_call)
     assert start_trace < p2p_call < returned_trace
+
+
+def test_large_rebuild_group_checks_interior_members_and_latches_mismatch(tmp_path):
+    from moegambit.adapters.megatron.parallel_state_hooks import MegatronParallelStateHooks
+
+    def manifest(interior):
+        return MegatronParallelStateHooks._manifest(
+            None, ranks=[*range(16), interior, 31], timeout=None, backend="nccl",
+            group_desc="EP", ordinal=7, stage="enter", local=False, c10d_count=7,
+        )
+
+    correct, wrong = manifest(16), manifest(17)
+    assert correct["group_ranks_digest"] != wrong["group_ranks_digest"]
+    assert "group_ranks" not in correct
+    watcher = ElasticWatcher(_args(str(tmp_path)))
+    wait = watcher._wait_for_ordinal_barrier
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(wait, "ep", i, 2, 2, item)
+                   for i, item in enumerate((correct, wrong))]
+        assert all(f.result()[-1] is False for f in results)
+    for rank in (0, 1):
+        assert wait("ep", rank, 2, 1, correct)[-1] is False
+    assert wait("new-epoch", 0, 1, 1, correct)[-1] is True
+
+
+def test_barrier_cannot_shrink_quorum_on_retry(tmp_path):
+    watcher = ElasticWatcher(_args(str(tmp_path)))
+    wait = watcher._wait_for_ordinal_barrier
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(wait, "quorum", 0, 2, 3, {})
+        deadline = time.monotonic() + 2
+        while "quorum" not in watcher.ordinal_barriers:
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        assert wait("quorum", 0, 1, 1, {})[-1] is False
+        assert first.result(timeout=1)[-1] is False
+
+
+def test_rebuild_barrier_timeout_and_wrong_members_fail_closed(tmp_path):
+    watcher = ElasticWatcher(_args(str(tmp_path)))
+    wait = watcher._wait_for_ordinal_barrier
+    assert wait("late", 0, 2, 0, {})[:2] == (1, [1])
+    assert wait("late", 1, 2, 1, {})[-1] is False
+    assert wait("wrong-member", 1, 2, 0, {"group_ranks": [0, 2]})[-1] is False
+    assert wait("bad-rank", -1, 1, 0, {})[-1] is False
+    assert wait("empty", 0, 0, 0, {})[-1] is False

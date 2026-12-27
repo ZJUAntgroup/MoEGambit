@@ -53,7 +53,7 @@ def test_bounded_option_fallback(monkeypatch):
     assert not results
 
 
-@pytest.mark.parametrize("failure", ["missing", "duplicate", "invalid_rank"])
+@pytest.mark.parametrize("failure", ["missing", "duplicate", "invalid_rank", "changed_member", "swapped_order"])
 def test_group_preflight_before_detach(monkeypatch, failure):
     monkeypatch.setenv("ELASTIC_SELECTIVE_GROUP_REBUILD", "1")
     dist = NS(is_initialized=lambda: True, get_world_size=lambda: 4,
@@ -66,12 +66,17 @@ def test_group_preflight_before_detach(monkeypatch, failure):
 
     def snapshot(torch_module, group):
         if group == 2:
+            if failure == "changed_member":
+                return {"group": group, "pg_group_ranks": {0: 0, 3: 1}}
+            if failure == "swapped_order":
+                return {"group": group, "pg_group_ranks": {0: 1, 1: 0}}
             raise RuntimeError("missing registration")
-        return {"group": group}
+        return {"group": group, "pg_group_ranks": {0: 0, 1: 1}}
 
     monkeypatch.setattr(hooks, "_snapshot_registered_group", snapshot)
     monkeypatch.setattr(hooks, "_detach_registered_group", lambda t, s: detached.append(s))
-    with pytest.raises(RuntimeError, match={"missing":"missing registration",
+    with pytest.raises(RuntimeError, match={"changed_member":"membership", "swapped_order":"membership",
+                                          "missing":"missing registration",
                                           "duplicate":"duplicate", "invalid_rank":"replacement rank"}[failure]):
         hooks.prepare_selective_rebuild(4 if failure == "invalid_rank" else 3, torch_module=torch)
     assert not detached and len(hooks.group_specs) == 2

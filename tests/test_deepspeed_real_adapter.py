@@ -590,6 +590,28 @@ def test_packed_expert_prefetch_hands_state_to_loader(tmp_path, monkeypatch):
     }
 
 
+    # A read can finish after activation. It must not repopulate the cache.
+    entered, release = threading.Event(), threading.Event()
+
+    def delayed_load(path, **kwargs):
+        entered.set()
+        assert release.wait(3)
+        return states[Path(path).name]
+
+    fake_torch.load = delayed_load
+    delayed = module.PackedExpertPrefetcher(
+        checkpoint_dir, mp_rank=3, ep_rank=2, expected_layers=1, max_bytes=1024**2,
+    )
+    delayed.start()
+    try:
+        assert entered.wait(2)
+        assert delayed.stop(timeout=0, discard=True)["thread_alive"]
+    finally:
+        release.set()
+    assert not delayed.stop(timeout=2)["thread_alive"]
+    assert not module.has_cached_packed_expert(packed_path)
+
+
 def test_pipeline_backward_has_single_hook_owned_lifecycle():
     source = (
         ROOT
@@ -2457,8 +2479,9 @@ def test_hot_spare_extracts_resident_deepspeed_workload(tmp_path):
     )
 
 
-def test_hot_spare_activates_only_fully_ready_resident_pool(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("target", [None, 1])
+def test_hot_spare_waits_only_for_assigned_workers(
+    tmp_path, monkeypatch, target
 ):
     from moegambit.runtime.hot_spare import AgentSupervisor
     from moegambit.runtime.watcher_client import WatcherEndpoint
@@ -2474,7 +2497,8 @@ def test_hot_spare_activates_only_fully_ready_resident_pool(
     control_dir = tmp_path / "control"
     control_dir.mkdir()
     session = "session-one"
-    for local_rank in range(2):
+    monkeypatch.setenv("MOEGAMBIT_STANDBY_READY_TIMEOUT", "0")
+    for local_rank in (range(2) if target is None else (target,)):
         (control_dir / f"ready_{session}_{local_rank}.json").write_text(
             json.dumps(
                 {
@@ -2512,7 +2536,7 @@ def test_hot_spare_activates_only_fully_ready_resident_pool(
         environment={"MASTER_ADDR": "10.0.0.1", "MASTER_PORT": "25001"},
         logical_node=0,
         epoch=1,
-        target_local_rank=1,
+        target_local_rank=target,
     )
 
     assert activated is True
@@ -2525,7 +2549,7 @@ def test_hot_spare_activates_only_fully_ready_resident_pool(
     )
     assert activation["logical_node"] == 0
     assert activation["epoch"] == 1
-    assert activation["target_local_rank"] == 1
+    assert activation["target_local_rank"] == target
     assert activation["environment"]["MASTER_ADDR"] == "10.0.0.1"
 
 
@@ -2704,8 +2728,9 @@ def test_rank_recovery_group_manifest_mismatch_aborts():
     assert "manifest mismatch" in coordinator.abort_reason
 
 
+@pytest.mark.parametrize("target", [None, 1])
 def test_resident_standby_workers_activate_without_process_replacement(
-    tmp_path,
+    tmp_path, target,
 ):
     fake_modules = tmp_path / "fake-modules"
     fake_modules.mkdir()
@@ -2749,6 +2774,9 @@ activation = {}
 
 
 def prepare_standby(argv, **context):
+    if os.environ.get("DELAY_UNUSED") and context["local_rank"] == 0:
+        import time
+        time.sleep(60)
     return {
         "model_ready": True,
         "argv_count": len(argv),
@@ -2795,6 +2823,9 @@ def main(_argv):
             environment.get("PYTHONPATH", ""),
         ]
     )
+    if target is not None:
+        environment["DELAY_UNUSED"] = "1"
+    required = [0, 1] if target is None else [target]
     process = subprocess.Popen(
         [
             sys.executable,
@@ -2833,7 +2864,7 @@ def main(_argv):
                 (
                     control / f"ready_{session}_{local_rank}.json"
                 ).is_file()
-                for local_rank in range(2)
+                for local_rank in required
             ):
                 break
             assert process.poll() is None
@@ -2845,6 +2876,7 @@ def main(_argv):
             json.dumps(
                 {
                     "session_id": session,
+                    "target_local_rank": target,
                     "logical_node": 1,
                     "epoch": 1,
                     "rank_log_dir": str(rank_logs),
@@ -2871,11 +2903,11 @@ def main(_argv):
                 encoding="utf-8"
             )
         )
-        for rank in (2, 3)
+        for rank in [2 + k for k in required]
     ]
-    assert [state["local_rank"] for state in states] == [0, 1]
+    assert [state["local_rank"] for state in states] == required
     assert {state["world_size"] for state in states} == {4}
-    assert [state["activation_rank"] for state in states] == [2, 3]
+    assert [state["activation_rank"] for state in states] == [2 + k for k in required]
     assert {state["activation_epoch"] for state in states} == {1}
     ready_pids = {
         json.loads(
@@ -2884,7 +2916,7 @@ def main(_argv):
                 / f"ready_{session}_{local_rank}.json"
             ).read_text(encoding="utf-8")
         )["pid"]
-        for local_rank in range(2)
+        for local_rank in required
     }
     assert {state["pid"] for state in states} == ready_pids
 
@@ -3434,3 +3466,22 @@ def test_vendored_deepspeed_version_is_pinned():
     )
     assert "v0.19.3" in metadata
     assert "0c36f6d3efb806c07a44e5c2c9b18a81d204b821" in metadata
+
+
+@pytest.mark.parametrize("node,keep_model,keep_experts", [(0, True, True),
+                                                         (1, False, False),
+                                                         (2, True, False)])
+def test_qwen_standby_role_change(node, keep_model, keep_experts, monkeypatch):
+    pytest.importorskip("torch")
+    import deepspeed_qwen3_moe_pretrain as workload
+
+    stopped = []
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    prefetch = types.SimpleNamespace(stop=lambda **kw: stopped.append(kw) or {})
+    cache = dict(stage=1, expert_rank=0, pp=16, ep=4, packed_expert_prefetcher=prefetch)
+    monkeypatch.setattr(workload, "_STANDBY_CACHE", cache)
+    details = workload.activate_standby([], local_rank=1, logical_node=node,
+                                        rank=8 * node + 1, epoch=1)
+    assert stopped == [{"timeout": 0, "discard": not keep_experts}]
+    assert (workload._STANDBY_CACHE is cache) == keep_model
+    assert details["packed_cache_enabled"] == keep_experts

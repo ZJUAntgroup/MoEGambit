@@ -296,6 +296,7 @@ class PackedExpertPrefetcher:
         self.pin_memory = bool(pin_memory)
         self.poll_interval = max(0.05, float(poll_interval))
         self._stop = threading.Event()
+        self._publish_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._state_lock = threading.Lock()
         self._active_tag: str | None = None
@@ -323,8 +324,12 @@ class PackedExpertPrefetcher:
         )
         self._thread.start()
 
-    def stop(self, timeout: float = 0.25) -> dict[str, Any]:
-        self._stop.set()
+    def stop(self, timeout: float = 0.25, *, discard: bool = False) -> dict[str, Any]:
+        # Close publication before returning, even if disk I/O outlives join.
+        with self._publish_lock:
+            self._stop.set()
+        if discard:
+            clear_cached_packed_experts()
         thread = self._thread
         if thread is not None:
             thread.join(timeout=max(0.0, timeout))
@@ -400,7 +405,10 @@ class PackedExpertPrefetcher:
         if len(paths) != self.expected_layers:
             return
         if self._active_tag != tag:
-            clear_cached_packed_experts()
+            with self._publish_lock:
+                if self._stop.is_set():
+                    return
+                clear_cached_packed_experts()
             self._active_tag = tag
             self._set_snapshot(
                 tag=tag,
@@ -454,9 +462,12 @@ class PackedExpertPrefetcher:
                     pinned_bytes += current_pinned
                     if pin_error is not None and error is None:
                         error = f"pin_memory fallback: {pin_error}"
-                if self._stop.is_set():
-                    return
-                cache_packed_expert_state(path, state)
+                key = _cache_key(path)
+                with self._publish_lock:
+                    if self._stop.is_set():
+                        return
+                    with _CACHE_LOCK:
+                        _PACKED_CACHE[key] = state
                 loaded_files += 1
                 loaded_bytes += current_bytes
                 self._set_snapshot(

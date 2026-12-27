@@ -35,6 +35,8 @@ The [recovery planner](docs/MULTISOURCE.md) reuses verified local mappings and p
 
 For DeepSpeed ZeRO-1/2, [selective host staging](docs/MULTISOURCE.md#selective-host-staging) validates each replica once per batch and copies only requested tensors. [Run the CPU benchmark](examples/deepspeed/bench_zero_staging.py).
 
+DeepSpeed single-rank takeover waits only for its assigned warm worker. Whole-node replacement still requires all local workers. [Readiness benchmark and group checks](docs/MULTISOURCE.md#warm-replacement-and-group-rebuild).
+
 ## Overview
 
 ShardMend is a selective recovery runtime for distributed MoE and dense training.
