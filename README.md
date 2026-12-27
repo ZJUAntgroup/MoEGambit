@@ -37,6 +37,8 @@ For DeepSpeed ZeRO-1/2, [selective host staging](docs/MULTISOURCE.md#selective-h
 
 DeepSpeed single-rank takeover waits only for its assigned warm worker. Whole-node replacement still requires all local workers. [Readiness benchmark and group checks](docs/MULTISOURCE.md#warm-replacement-and-group-rebuild).
 
+DeepSpeed can [prefetch the next expert layer](docs/MULTISOURCE.md#layer-prefetch-and-expert-restore-checks) during validation and host memory pinning. Megatron checks the expert sidecar and optimizer state before copying weights.
+
 ## Overview
 
 ShardMend is a selective recovery runtime for distributed MoE and dense training.

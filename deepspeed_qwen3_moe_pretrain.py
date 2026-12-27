@@ -694,16 +694,15 @@ def prepare_standby(
                     "16",
                 )
             )
+            pin_memory = _env_enabled("MOEGAMBIT_STANDBY_PACKED_EXPERT_PIN_MEMORY", True)
             packed_prefetcher = PackedExpertPrefetcher(
                 args.checkpoint_dir,
                 mp_rank=stage_id,
                 ep_rank=standby_expert_rank,
                 expected_layers=local_layers,
                 max_bytes=max(0, int(max_gib * 1024**3)),
-                pin_memory=_env_enabled(
-                    "MOEGAMBIT_STANDBY_PACKED_EXPERT_PIN_MEMORY",
-                    True,
-                ),
+                pipeline=_env_enabled("MOEGAMBIT_STANDBY_LAYER_PIPELINE", pin_memory),
+                pin_memory=pin_memory,
             )
             packed_prefetcher.start()
     _STANDBY_CACHE = {

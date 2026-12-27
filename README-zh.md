@@ -36,6 +36,8 @@ DeepSpeed ZeRO-1/2 支持[按需读取主机副本](docs/MULTISOURCE.md#selectiv
 
 DeepSpeed 单 rank 接管只等待指定的备用进程，整节点接管仍需所有本地进程就绪。参见[预热基准与通信组校验](docs/MULTISOURCE.md#warm-replacement-and-group-rebuild)。
 
+DeepSpeed 在校验当前层、固定主机内存时可[并行读取下一层专家分片](docs/MULTISOURCE.md#layer-prefetch-and-expert-restore-checks)。Megatron 在复制专家权重前检查专家分片和优化器状态。
+
 ## 项目概览
 
 ShardMend 是面向分布式MoE与dense训练的选择性恢复runtime。发生fail-stop rank故障后，

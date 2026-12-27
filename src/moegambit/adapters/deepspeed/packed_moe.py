@@ -9,12 +9,11 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Mapping
 
 import torch
-
-from deepspeed.checkpoint.constants import FOLDING_METADATA_KEY
 
 
 PACKED_EXPERT_CHECKPOINT_ENV = "DEEPSPEED_MOEGAMBIT_PACKED_EXPERT_CHECKPOINT"
@@ -31,7 +30,13 @@ _PACKED_NAME = re.compile(
     r"mp_rank_(?P<mp>\d+)_packed_expert_states\.pt$"
 )
 _CACHE_LOCK = threading.Lock()
-_PACKED_CACHE: dict[str, dict[str, Any]] = {}
+_FileStamp = tuple[int, int, int, int]
+_PACKED_CACHE: dict[str, tuple[_FileStamp | None, dict[str, Any]]] = {}
+
+
+def _stamp(path: Path) -> _FileStamp:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -96,6 +101,9 @@ def build_packed_expert_state(
         PACKED_EXPERT_TENSORS_KEY: dict(tensors),
     }
     if folding_metadata is not None:
+        # DeepSpeed imports our hooks while initializing its engine.
+        from deepspeed.checkpoint.constants import FOLDING_METADATA_KEY
+
         state[FOLDING_METADATA_KEY] = dict(folding_metadata)
     return state
 
@@ -214,35 +222,45 @@ def _cache_key(path: str | os.PathLike[str]) -> str:
 def cache_packed_expert_state(
     path: str | os.PathLike[str], state: dict[str, Any]
 ) -> None:
+    key = _cache_key(path)
     with _CACHE_LOCK:
-        _PACKED_CACHE[_cache_key(path)] = state
+        _PACKED_CACHE[key] = (None, state)
 
 
 def has_cached_packed_expert(
     path: str | os.PathLike[str],
 ) -> bool:
+    key = _cache_key(path)
     with _CACHE_LOCK:
-        return _cache_key(path) in _PACKED_CACHE
+        return key in _PACKED_CACHE
 
 
 def cached_packed_expert_bytes(
     path: str | os.PathLike[str],
 ) -> tuple[int, int]:
+    key = _cache_key(path)
     with _CACHE_LOCK:
-        state = _PACKED_CACHE.get(_cache_key(path))
-        if state is None:
-            return 0, 0
-        return (
-            packed_expert_tensor_bytes(state),
-            packed_expert_pinned_bytes(state),
-        )
+        entry = _PACKED_CACHE.get(key)
+    if entry is None:
+        return 0, 0
+    _, state = entry
+    return packed_expert_tensor_bytes(state), packed_expert_pinned_bytes(state)
 
 
 def take_cached_packed_expert(
     path: str | os.PathLike[str],
 ) -> dict[str, Any] | None:
+    key = _cache_key(path)
     with _CACHE_LOCK:
-        return _PACKED_CACHE.pop(_cache_key(path), None)
+        entry = _PACKED_CACHE.pop(key, None)
+    if entry is None:
+        return None
+    stamp, state = entry
+    # A writer may have replaced the same path after standby prefetch.
+    try:
+        return state if stamp is None or _stamp(Path(path)) == stamp else None
+    except OSError:
+        return None
 
 
 def clear_cached_packed_experts() -> None:
@@ -287,6 +305,7 @@ class PackedExpertPrefetcher:
         max_bytes: int,
         pin_memory: bool = True,
         poll_interval: float = 0.5,
+        pipeline: bool = False,
     ) -> None:
         self.checkpoint_dir = Path(checkpoint_dir)
         self.mp_rank = int(mp_rank)
@@ -294,6 +313,7 @@ class PackedExpertPrefetcher:
         self.expected_layers = int(expected_layers)
         self.max_bytes = max(0, int(max_bytes))
         self.pin_memory = bool(pin_memory)
+        self.pipeline = pipeline
         self.poll_interval = max(0.05, float(poll_interval))
         self._stop = threading.Event()
         self._publish_lock = threading.Lock()
@@ -301,6 +321,7 @@ class PackedExpertPrefetcher:
         self._state_lock = threading.Lock()
         self._active_tag: str | None = None
         self._snapshot: dict[str, Any] = {
+            "pipeline": self.pipeline,
             "tag": None,
             "files": 0,
             "bytes": 0,
@@ -388,12 +409,24 @@ class PackedExpertPrefetcher:
             "PACKED_EXPERT_PREFETCH "
             f"tag={state.get('tag')} mp_rank={self.mp_rank} "
             f"ep_rank={self.ep_rank} files={state.get('files')} "
+            f"pipeline={self.pipeline} "
             f"bytes={state.get('bytes')} "
             f"pinned_bytes={state.get('pinned_bytes')} "
             f"completed={state.get('completed')} "
             f"elapsed_s={elapsed:.2f} error={state.get('error')}",
             flush=True,
         )
+
+    def _read_layer(self, path: Path, available: int):
+        stamp = _stamp(path)
+        if stamp[-1] > available:
+            raise RuntimeError(
+                f"packed expert cache budget exceeded: file={stamp[-1]} available={available}"
+            )
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        if _stamp(path) != stamp:
+            raise RuntimeError(f"packed expert changed during read: {path.name}")
+        return stamp, state
 
     def _prefetch_tag(self, tag: str) -> None:
         if (
@@ -424,39 +457,47 @@ class PackedExpertPrefetcher:
         loaded_bytes = 0
         pinned_bytes = 0
         error: str | None = None
-        for path in paths:
-            if has_cached_packed_expert(path):
-                cached_bytes, cached_pinned = (
-                    cached_packed_expert_bytes(path)
-                )
-                loaded_files += 1
-                loaded_bytes += cached_bytes
-                pinned_bytes += cached_pinned
-                continue
-            if self._stop.is_set():
-                return
-            try:
-                file_size = path.stat().st_size
-                if loaded_bytes + file_size > self.max_bytes:
-                    error = (
-                        "packed expert cache budget exceeded: "
-                        f"need_at_least={loaded_bytes + file_size} "
-                        f"max={self.max_bytes}"
-                    )
-                    break
-                state = torch.load(
-                    path, map_location="cpu", weights_only=False
-                )
+        # Only the coordinator pins and publishes. The reader owns at most
+        # one following layer, and never touches the cache or CUDA.
+        pool = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="packed-read")
+            if self.pipeline else None
+        )
+        pending = None
+        try:
+            for index, path in enumerate(paths):
+                if self._stop.is_set():
+                    return
+                if pending is None and has_cached_packed_expert(path):
+                    cached_bytes, cached_pinned = cached_packed_expert_bytes(path)
+                    loaded_files += 1
+                    loaded_bytes += cached_bytes
+                    pinned_bytes += cached_pinned
+                    continue
+                if pending is None:
+                    stamp, state = self._read_layer(path, self.max_bytes - loaded_bytes)
+                else:
+                    stamp, state = pending.result()
+                    pending = None
+                if self._stop.is_set():
+                    return
                 match = _PACKED_NAME.match(path.name)
                 if not isinstance(state, dict) or match is None:
                     raise RuntimeError("invalid packed expert checkpoint")
+                current_bytes = packed_expert_tensor_bytes(state)
+                available = self.max_bytes - loaded_bytes - current_bytes
+                if available < 0:
+                    raise RuntimeError("packed expert cache budget exceeded by tensors")
+                if pool is not None and index + 1 < len(paths):
+                    following = paths[index + 1]
+                    if not has_cached_packed_expert(following):
+                        pending = pool.submit(self._read_layer, following, available)
                 validate_packed_expert_state(
                     state,
                     layer_id=int(match.group("layer")),
                     ep_rank=self.ep_rank,
                     mp_rank=self.mp_rank,
                 )
-                current_bytes = packed_expert_tensor_bytes(state)
                 if self.pin_memory:
                     current_pinned, pin_error = _pin_packed_tensors(state)
                     pinned_bytes += current_pinned
@@ -467,7 +508,7 @@ class PackedExpertPrefetcher:
                     if self._stop.is_set():
                         return
                     with _CACHE_LOCK:
-                        _PACKED_CACHE[key] = state
+                        _PACKED_CACHE[key] = (stamp, state)
                 loaded_files += 1
                 loaded_bytes += current_bytes
                 self._set_snapshot(
@@ -478,9 +519,11 @@ class PackedExpertPrefetcher:
                     completed=False,
                     error=error,
                 )
-            except (OSError, RuntimeError, ValueError) as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                break
+        except (OSError, RuntimeError, ValueError, EOFError) as exc:
+            error = f"{path.name}: {type(exc).__name__}: {exc}"
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
 
         completed = loaded_files == self.expected_layers
         self._set_snapshot(

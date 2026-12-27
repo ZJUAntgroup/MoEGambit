@@ -4064,6 +4064,8 @@ def _start_expert_sidecar_prefetch():
 
 
 def elastic_expert_sidecar_available():
+    global _EXPERT_SIDECAR_RESTORE_SUMMARY
+    _EXPERT_SIDECAR_RESTORE_SUMMARY = None
     payload, summary = _load_expert_sidecar_into_cache(
         pin_memory=os.environ.get("ELASTIC_PREARMED_STANDBY", "0") == "1"
     )
@@ -4073,13 +4075,29 @@ def elastic_expert_sidecar_available():
     return False
 
 
-def _copy_sidecar_tensor(destination, source, identity):
+def _index_sidecar(entries):
+    indexed = {}
+    for entry in entries:
+        identity = entry["identity"]
+        if identity in indexed:
+            raise RuntimeError(f"[elastic] duplicate sidecar identity: {identity}")
+        indexed[identity] = entry
+    return indexed
+
+
+def _validate_sidecar_tensor(destination, source, identity):
+    if not isinstance(source, torch.Tensor):
+        raise RuntimeError(f"[elastic] missing sidecar tensor: {identity}")
     if list(destination.shape) != list(source.shape) or destination.dtype != source.dtype:
         raise RuntimeError(
             f"[elastic] expert sidecar tensor mismatch for {identity}: "
             f"local shape={list(destination.shape)} dtype={destination.dtype}, "
             f"sidecar shape={list(source.shape)} dtype={source.dtype}"
         )
+
+
+def _copy_sidecar_tensor(destination, source, identity):
+    _validate_sidecar_tensor(destination, source, identity)
     destination.copy_(
         source,
         non_blocking=(
@@ -4090,10 +4108,57 @@ def _copy_sidecar_tensor(destination, source, identity):
     )
 
 
+def _validate_sidecar_groups(wrappers, groups):
+    indices = [entry["wrapper_index"] for entry in groups]
+    if sorted(indices) != list(range(len(wrappers))):
+        raise RuntimeError("[elastic] expert sidecar wrapper coverage mismatch")
+    for entry in groups:
+        wrapper = wrappers[entry["wrapper_index"]]
+        local_groups = wrapper.optimizer.param_groups
+        remote_groups = entry.get("param_groups", [])
+        if len(remote_groups) != len(local_groups):
+            raise RuntimeError("[elastic] expert sidecar param-group mismatch")
+        for local, remote in zip(local_groups, remote_groups):
+            if "params" in remote or ("step" in local and "step" not in remote):
+                raise RuntimeError("[elastic] invalid sidecar optimizer group")
+            if not all(isinstance(v, (bool, int, float, str)) for v in remote.values()):
+                raise RuntimeError("[elastic] invalid sidecar group scalar")
+
+
+def _validate_sidecar_optimizer(identity, param, state, entry, iteration):
+    _validate_sidecar_tensor(param, entry.get("main_param"), f"{identity}:main_param")
+    tensors = entry.get("tensor_state", {})
+    scalars = entry.get("scalar_state", {})
+    moments = {"exp_avg", "exp_avg_sq"}
+    if iteration > 0 and not moments.issubset(tensors):
+        raise RuntimeError(f"[elastic] incomplete sidecar Adam moments: {identity}")
+    if tensors.keys() & scalars.keys() or moments.intersection(scalars):
+        raise RuntimeError(f"[elastic] conflicting sidecar state: {identity}")
+    if not all(isinstance(v, (bool, int, float, str)) for v in scalars.values()):
+        raise RuntimeError(f"[elastic] invalid sidecar scalar: {identity}")
+    for key, value in state.items():
+        if isinstance(value, torch.Tensor):
+            if key not in tensors:
+                raise RuntimeError(f"[elastic] missing sidecar tensor: {identity}:{key}")
+        elif key == "step" and key not in tensors and key not in scalars:
+            raise RuntimeError(f"[elastic] missing sidecar step: {identity}")
+    for key, source in tensors.items():
+        if not isinstance(source, torch.Tensor):
+            raise RuntimeError(f"[elastic] invalid sidecar tensor: {identity}:{key}")
+        if key in moments and (source.shape != param.shape or not source.is_floating_point()):
+            raise RuntimeError(f"[elastic] invalid sidecar Adam moment: {identity}:{key}")
+        if key == "step" and source.numel() != 1:
+            raise RuntimeError(f"[elastic] invalid sidecar step: {identity}")
+        if isinstance(state.get(key), torch.Tensor):
+            _validate_sidecar_tensor(state[key], source, f"{identity}:state:{key}")
+
+
 @torch.no_grad()
 def elastic_restore_expert_sidecar(model, optimizer):
     """Apply a validated expert-only sidecar to a newly built replacement."""
     global _EXPERT_SIDECAR_RESTORE_SUMMARY
+    # A retry must not skip full optimizer recovery on a previous success.
+    _EXPERT_SIDECAR_RESTORE_SUMMARY = None
     started = time.monotonic()
     payload, load_summary = _load_expert_sidecar_into_cache(
         pin_memory=os.environ.get("ELASTIC_PREARMED_STANDBY", "0") == "1"
@@ -4108,9 +4173,7 @@ def elastic_restore_expert_sidecar(model, optimizer):
         for name, param in model_chunk.named_parameters():
             if _is_expert_model_param(name, param):
                 local_model[f"chunk{chunk_index}:{name}"] = param
-    remote_model = {
-        entry["identity"]: entry for entry in payload.get("model", [])
-    }
+    remote_model = _index_sidecar(payload.get("model", []))
     if set(local_model) != set(remote_model):
         raise RuntimeError(
             "[elastic] expert model sidecar coverage mismatch: "
@@ -4119,15 +4182,12 @@ def elastic_restore_expert_sidecar(model, optimizer):
             f"extra={sorted(set(remote_model) - set(local_model))[:8]}"
         )
     for identity, param in local_model.items():
-        _copy_sidecar_tensor(
-            param.data, remote_model[identity]["tensor"], identity
-        )
+        _validate_sidecar_tensor(param, remote_model[identity].get("tensor"), identity)
 
     model_param_to_name = _build_model_param_name_map(model)
     local_optimizer = {}
     wrappers = list(_iter_megatron_optimizers(optimizer))
     for wrapper_index, megatron_optimizer in enumerate(wrappers):
-        _ensure_optimizer_tensor_state_for_peer(megatron_optimizer)
         inner_optimizer, param_to_name, param_to_is_expert = (
             _build_optimizer_param_name_map(megatron_optimizer, model_param_to_name)
         )
@@ -4138,20 +4198,18 @@ def elastic_restore_expert_sidecar(model, optimizer):
         for group_index, group in enumerate(inner_optimizer.param_groups):
             for param_index, param in enumerate(group.get("params", [])):
                 name = param_to_name.get(param)
-                if name is None or not param_to_is_expert.get(
-                    param, _is_expert_param_name(name or "")
-                ):
+                if name is None:
+                    raise RuntimeError("[elastic] unmapped optimizer parameter during sidecar restore")
+                if not param_to_is_expert.get(param, _is_expert_param_name(name)):
                     continue
                 identity = (
                     f"w{wrapper_index}/g{group_index}/p{param_index}:{name}"
                 )
-                state = inner_optimizer.state.setdefault(param, {})
-                local_optimizer[identity] = (param, state)
+                local_optimizer[identity] = (param, inner_optimizer)
 
-    remote_optimizer = {
-        entry["identity"]: entry
-        for entry in payload.get("optimizer", {}).get("entries", [])
-    }
+    if not local_optimizer or not local_model:
+        raise RuntimeError("[elastic] no mapped expert state for sidecar restore")
+    remote_optimizer = _index_sidecar(payload.get("optimizer", {}).get("entries", []))
     if set(local_optimizer) != set(remote_optimizer):
         raise RuntimeError(
             "[elastic] expert optimizer sidecar coverage mismatch: "
@@ -4159,8 +4217,32 @@ def elastic_restore_expert_sidecar(model, optimizer):
             f"missing={sorted(set(local_optimizer) - set(remote_optimizer))[:8]} "
             f"extra={sorted(set(remote_optimizer) - set(local_optimizer))[:8]}"
         )
+    # Inspect the saved state itself. Dummy tensors created on a new worker
+    # must never satisfy a missing checkpoint entry.
+    groups = payload["optimizer"].get("wrappers", [])
+    _validate_sidecar_groups(wrappers, groups)
+    iteration = int(payload["iteration"])
+    for identity, (param, inner) in local_optimizer.items():
+        entry = remote_optimizer[identity]
+        _validate_sidecar_optimizer(identity, param, inner.state.get(param, {}), entry, iteration)
+        if iteration > 0 and isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)):
+            if "step" not in entry["tensor_state"]:
+                raise RuntimeError(f"[elastic] missing sidecar Adam step tensor: {identity}")
+
+    for wrapper in wrappers:
+        _ensure_optimizer_tensor_state_for_peer(wrapper)
+    # Initializers can materialize dtype-specific optimizer slots.
+    for identity, (param, inner) in local_optimizer.items():
+        for key, slot in inner.state.get(param, {}).items():
+            if isinstance(slot, torch.Tensor):
+                source = remote_optimizer[identity].get("tensor_state", {}).get(key)
+                _validate_sidecar_tensor(slot, source, f"{identity}:state:{key}")
+    for identity, param in local_model.items():
+        _copy_sidecar_tensor(param.data, remote_model[identity]["tensor"], identity)
+
     loaded_tensors = 0
-    for identity, (param, state) in local_optimizer.items():
+    for identity, (param, inner) in local_optimizer.items():
+        state = inner.state.setdefault(param, {})
         remote_entry = remote_optimizer[identity]
         _copy_sidecar_tensor(
             param.data, remote_entry["main_param"], f"{identity}:main_param"
@@ -4190,19 +4272,10 @@ def elastic_restore_expert_sidecar(model, optimizer):
         for key, value in remote_entry.get("scalar_state", {}).items():
             state[key] = value
 
-    for wrapper_payload in payload.get("optimizer", {}).get("wrappers", []):
-        wrapper_index = int(wrapper_payload["wrapper_index"])
-        if wrapper_index >= len(wrappers):
-            raise RuntimeError(
-                f"[elastic] expert sidecar wrapper index out of range: {wrapper_index}"
-            )
-        megatron_optimizer = wrappers[wrapper_index]
-        inner_optimizer = getattr(megatron_optimizer, "optimizer", None)
-        remote_groups = wrapper_payload.get("param_groups", [])
-        if len(remote_groups) != len(inner_optimizer.param_groups):
-            raise RuntimeError(
-                f"[elastic] expert sidecar param-group mismatch for wrapper {wrapper_index}"
-            )
+    for wrapper_payload in groups:
+        megatron_optimizer = wrappers[wrapper_payload["wrapper_index"]]
+        inner_optimizer = megatron_optimizer.optimizer
+        remote_groups = wrapper_payload["param_groups"]
         for local_group, remote_group in zip(
             inner_optimizer.param_groups, remote_groups
         ):
@@ -4237,7 +4310,6 @@ def elastic_restore_expert_sidecar(model, optimizer):
         }
     )
     _require_optimizer_role_ready(summary, "expert")
-    _EXPERT_SIDECAR_RESTORE_SUMMARY = summary
     from megatron.training import get_args
 
     args = get_args()
@@ -4245,6 +4317,7 @@ def elastic_restore_expert_sidecar(model, optimizer):
     args.num_floating_point_operations_so_far = int(
         payload.get("num_floating_point_operations_so_far", 0)
     )
+    _EXPERT_SIDECAR_RESTORE_SUMMARY = summary
     logger.warning("[elastic] expert recovery sidecar restored: %s", summary)
     return summary
 

@@ -276,3 +276,50 @@ manifest, changed quorum or timed-out barrier cannot be repaired by retrying
 the same ID. Start a fresh recovery epoch. Prearmed replacements also verify
 the expected recovery epoch, process-group generation and replacement rank
 before opening the rebuild store.
+
+## Layer prefetch and expert restore checks
+
+DeepSpeed's Qwen3 standby can read the next packed expert shard on a CPU
+thread while the current layer is validated and copied into pinned memory.
+The standby publishes validated layers in order. Activation closes publication
+without waiting for an outstanding read. The loader consumes each cached layer
+once and reads missing layers through the normal checkpoint path. It checks
+file identity, size and modification time before reusing a prefetched layer.
+Use immutable checkpoint tags. These checks detect file replacement but do
+not authenticate content.
+
+The hot-spare launcher defaults `MOEGAMBIT_STANDBY_LAYER_PIPELINE` to the
+value of `MOEGAMBIT_STANDBY_PACKED_EXPERT_PIN_MEMORY` (normally 1).
+Set it to 0 to use serial prefetch with the same cache and pinning settings.
+The reader checks the next file against the remaining per-rank cache budget.
+Allow extra host memory for deserialization and temporary pinning copies.
+The cache budget limits retained tensor bytes. It does not cap process RSS.
+
+Run these commands from the repository root. The CPU copy mode uses ordinary
+host tensors. The pin mode requires CUDA. Use a checkpoint filesystem as the
+temporary directory to measure the storage path used on your cluster.
+
+```bash
+export PYTHONPATH="$PWD/src:${PYTHONPATH:-}"
+python3 examples/deepspeed/bench_layer_prefetch.py --stage cpu-copy --repeats 11
+python3 examples/deepspeed/bench_layer_prefetch.py --stage none --repeats 11
+# CUDA worker
+out=/personal/111result/shardmend/layer_prefetch
+mkdir -p "$out"
+python3 examples/deepspeed/bench_layer_prefetch.py --stage pin --repeats 11 \
+  --directory "$out" > "$out/pin.json" 2> "$out/pin.log"
+```
+
+The benchmark writes BF16 shards, warms up each mode once, alternates execution
+order and compares every cached tensor with its file after timing. The JSON
+ratio divides median serial time by median pipelined time. The timer covers
+cache fill with a warm filesystem cache. For end-to-end recovery, measure the
+time until the next committed training step separately.
+
+On Megatron, the expert sidecar path checks model and optimizer identities,
+wrapper and group coverage, master weights, Adam moments and existing tensor
+slots before copying checkpoint tensors. A new attempt clears the previous
+success marker so a failed retry cannot reuse it when loading the full
+checkpoint. The normal recovery barrier still applies. The CPU regression
+tests in `tests/unit/test_layer_recovery.py` exercise malformed final shards
+and compare the next AdamW update with a reference optimizer.
