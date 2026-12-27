@@ -1,0 +1,50 @@
+src/moegambit/adapters/megatron/elastic_client.py
+  s_3ec57997cf7838::t_2130f62fd34601 281,290,319-322
+tests/test_deepspeed_real_adapter.py
+  s_3ec57997cf7838::t_734cacc34dc0d4 593-614,3469-3487
+  s_3ec57997cf7838::t_d5f0a33ce8e419 2482-2484,2500-2501,2539,2552,2731,2733,2777-2779,2826-2828,2867,2879,2906,2908,2910,2919
+src/moegambit/runtime/standby.py
+  s_3ec57997cf7838::t_2130f62fd34601 230-241,384-403,406,442
+deepspeed_qwen3_moe_pretrain.py
+  s_3ec57997cf7838::t_734cacc34dc0d4 773-774
+  s_3ec57997cf7838::t_d5f0a33ce8e419 711-714,760,762,764-772,775-784
+src/moegambit/adapters/deepspeed/packed_moe.py
+  s_3ec57997cf7838::t_d5f0a33ce8e419 299,328-330,408-411,466-468
+  s_3ec57997cf7838::t_734cacc34dc0d4 327,331-332,465,469-470
+tests/unit/test_recovery_transfer.py
+  s_3ec57997cf7838::t_734cacc34dc0d4 74
+  s_3ec57997cf7838::t_ef067ca54226f4 56,69-72,78-79
+src/moegambit/adapters/megatron/parallel_state_hooks.py
+  s_3ec57997cf7838::t_734cacc34dc0d4 73-74,173-174,178-179
+  s_3ec57997cf7838::t_71f45c91d5a2c1 10,175-177,333-336
+src/moegambit/runtime/hot_spare.py
+  s_3ec57997cf7838::t_2130f62fd34601 1746,1756-1758,1775-1776,2042-2047,2054-2055,2065-2066,2068-2072,2074,2077,2127,2131-2132
+examples/deepspeed/bench_standby_ready.py
+  s_3ec57997cf7838::t_4ac3c0d7f9cfe7 1-85
+src/moegambit/adapters/megatron/compat_watcher.py
+  s_3ec57997cf7838::t_7bcd9db759cb60 1012,1027-1037,1064,1072-1078,1090-1091,1106-1109,1134
+tests/test_elastic_control_plane.py
+  s_3ec57997cf7838::t_d27cd255d58637 2,723-732,1444-1489
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "3ba2bde9bcb7f4d782a3866a7b7a5cd438ea28d2",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2130f62fd34601": 115,
+    "t_4ac3c0d7f9cfe7": 116,
+    "t_734cacc34dc0d4": 115,
+    "t_d5f0a33ce8e419": 115
+  }
+}
