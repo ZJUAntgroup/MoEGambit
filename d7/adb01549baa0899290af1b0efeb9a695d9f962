@@ -1,0 +1,53 @@
+deepspeed_qwen3_moe_pretrain.py
+  s_3ec57997cf7838::t_a38cdc4457e46a 697,704-705
+src/moegambit/adapters/deepspeed/packed_moe.py
+  s_3ec57997cf7838::t_cdeb4c11051a2c 462-465
+  s_3ec57997cf7838::t_fc61a7caff176f 12,33-39,225,227,233,235,241,243-247,253,255-263,308,316,324,412,420-430,460-461,466-483,487-494,511,522-526
+  s_3ec57997cf7838::t_024f425f07bd5a 104-106
+docs/MULTISOURCE.md
+  s_3ec57997cf7838::t_3b46b0db66c3cf 279-325
+README-zh.md
+  s_3ec57997cf7838::t_3b46b0db66c3cf 39-40
+src/moegambit/adapters/megatron/elastic_client.py
+  s_3ec57997cf7838::t_a38cdc4457e46a 4067-4068,4139-4144,4236-4239
+  s_3ec57997cf7838::t_bf7f241c2336d0 4078-4090,4097-4100,4111-4138,4145-4155,4176,4185,4201-4203,4208,4210-4212,4220-4225,4231-4235,4240-4242,4244-4245,4275-4278
+  s_3ec57997cf7838::t_cdeb4c11051a2c 4160-4161,4226-4230,4320
+examples/deepspeed/bench_layer_prefetch.py
+  s_3ec57997cf7838::t_7c541f5cdeba37 1-100
+test_deepspeed_hotspare_replace.sh
+  s_3ec57997cf7838::t_a38cdc4457e46a 194
+  s_3ec57997cf7838::t_fc61a7caff176f 409
+README.md
+  s_3ec57997cf7838::t_3b46b0db66c3cf 40-41
+tests/unit/test_layer_recovery.py
+  s_3ec57997cf7838::t_024f425f07bd5a 13-16
+  s_3ec57997cf7838::t_cdeb4c11051a2c 155-157,184
+  s_3ec57997cf7838::t_a38cdc4457e46a 132,159-162,189-201
+  s_3ec57997cf7838::t_5e964a83ae809d 1-12,17-131,133-154,158,163-183,185-188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "d7adb01549baa0899290af1b0efeb9a695d9f962",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_024f425f07bd5a": 117,
+    "t_3b46b0db66c3cf": 117,
+    "t_5e964a83ae809d": 117,
+    "t_7c541f5cdeba37": 117,
+    "t_a38cdc4457e46a": 117,
+    "t_bf7f241c2336d0": 117,
+    "t_cdeb4c11051a2c": 117,
+    "t_fc61a7caff176f": 117
+  }
+}
