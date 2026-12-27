@@ -1,0 +1,69 @@
+src/moegambit/adapters/deepspeed/integration.py
+  s_3ec57997cf7838::t_daf2b7ab04c7aa 150,654,664-668,719-723
+  s_3ec57997cf7838::t_35f2cb38fd99c4 151-157,549-550,587,643-653,655-663,669-683,687-695,707-709,718,731,733-734,760-761,807-815,864-873,882
+examples/deepspeed/dense_workload.py
+  s_3ec57997cf7838::t_8669d6416dae66 203,210
+  s_3ec57997cf7838::t_daf2b7ab04c7aa 15,181-182,211-212
+src/moegambit/replication/optimizer_memory.py
+  s_3ec57997cf7838::t_8b2c9781eb7d0e 531,573,796-800,931-934
+  s_3ec57997cf7838::t_8669d6416dae66 739-740
+src/moegambit/adapters/deepspeed/zero2.py
+  s_3ec57997cf7838::t_ffad15e656ba30 327
+  s_3ec57997cf7838::t_8b2c9781eb7d0e 356-357,360-361
+examples/deepspeed/run_dense.sh
+  s_3ec57997cf7838::t_3cea8513e6f792 114,126-129
+  s_3ec57997cf7838::t_daf2b7ab04c7aa 54
+tests/test_zero2_memory_checkpoint.py
+  s_3ec57997cf7838::t_3cea8513e6f792 51-57,78,128-129
+  s_3ec57997cf7838::t_ffad15e656ba30 155-161
+tests/unit/test_gpu_layer_restore.py
+  s_3ec57997cf7838::t_3cea8513e6f792 184-186,257
+docs/MULTISOURCE.md
+  s_3ec57997cf7838::t_f32377266fd3b1 406-470
+src/moegambit/replication/transport.py
+  s_3ec57997cf7838::t_8b2c9781eb7d0e 79-81
+README.md
+  s_3ec57997cf7838::t_f32377266fd3b1 42-43
+deepspeed_qwen3_moe_pretrain.py
+  s_3ec57997cf7838::t_daf2b7ab04c7aa 1339-1340,1373,1416-1417
+  s_3ec57997cf7838::t_8669d6416dae66 1370,1415
+README-zh.md
+  s_3ec57997cf7838::t_f32377266fd3b1 41-42
+examples/deepspeed/bench_replica_overlap.py
+  s_3ec57997cf7838::t_c9fa394f8697bd 1-58,60-83,86-102,110-144
+  s_3ec57997cf7838::t_8b2c9781eb7d0e 59,84-85,103-109
+test_deepspeed_hotspare_replace.sh
+  s_3ec57997cf7838::t_8669d6416dae66 180,414
+  s_3ec57997cf7838::t_daf2b7ab04c7aa 258,269,298-300
+tests/unit/test_replica_overlap.py
+  s_3ec57997cf7838::t_ffad15e656ba30 129-150
+  s_3ec57997cf7838::t_bcbde53b0abfa4 1-28,31-128
+  s_3ec57997cf7838::t_daf2b7ab04c7aa 29-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "1c57cc98ae79a23f050c124067a8f0b2caecc989",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_35f2cb38fd99c4": 119,
+    "t_3cea8513e6f792": 119,
+    "t_8669d6416dae66": 119,
+    "t_8b2c9781eb7d0e": 119,
+    "t_bcbde53b0abfa4": 119,
+    "t_c9fa394f8697bd": 119,
+    "t_daf2b7ab04c7aa": 119,
+    "t_f32377266fd3b1": 119,
+    "t_ffad15e656ba30": 119
+  }
+}
