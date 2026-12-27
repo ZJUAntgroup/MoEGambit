@@ -48,7 +48,8 @@ def test_ring_neighbors_use_the_next_dp_rank_as_backup_holder():
         zero2.ring_neighbors([1], 1)
 
 
-def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch):
+@pytest.mark.parametrize("slots", [1, 2])
+def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch, slots):
     registry = _EndpointRegistry()
     real_create_connection = zero2.socket.create_connection
     connection_attempts = 0
@@ -78,6 +79,7 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch):
         publish_endpoint_fn=registry.publish,
         wait_endpoint_fn=registry.wait,
         timeout=5.0,
+        buffer_slots=slots,
     )
     manager1 = zero2.Zero2MemoryReplicaManager(
         rank=1,
@@ -86,6 +88,7 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch):
         publish_endpoint_fn=registry.publish,
         wait_endpoint_fn=registry.wait,
         timeout=5.0,
+        buffer_slots=slots,
     )
 
     try:
@@ -123,6 +126,7 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch):
         assert summary["step"] == 7
         assert summary["restore_scope"] == "non_expert"
 
+        retained = {k: v.clone() for k, v in snapshot.buffers.items()}
         rank0_tensors[0].add_(10.0)
         rank0_tensors[2].add_(20.0)
         manager0.schedule_snapshot(8)
@@ -132,6 +136,12 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch):
         next_snapshot = manager1.get_peer_snapshot(owner_rank=0, step=8)
         assert next_snapshot.step == 8
         assert next_snapshot.manifest_hash == snapshot.manifest_hash
+        for key, expected in retained.items():
+            assert torch.equal(snapshot.buffers[key], expected)
+            assert snapshot.buffers[key].data_ptr() != next_snapshot.buffers[key].data_ptr()
+        if slots == 1:
+            with pytest.raises(RuntimeError, match="unavailable"):
+                manager1.get_peer_snapshot(owner_rank=0, step=7)
         assert connection_attempts >= 3
 
         with pytest.raises(RuntimeError, match="unavailable"):

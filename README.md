@@ -33,6 +33,8 @@ ShardMend (formerly MoEGambit) retains the `moegambit` Python package, `MOEGAMBI
 
 The [recovery planner](docs/MULTISOURCE.md) reuses verified local mappings and peer replicas, then fills gaps from checkpoints. DeepSpeed ZeRO-1/2 local restore checks versions, tensor layouts and counters across all groups before writing optimizer state. See the [comparison guide](examples/recovery_compare/README.md) and [VMM component license](src/vmm_checkpoint/LICENSE).
 
+For DeepSpeed ZeRO-1/2, [selective host staging](docs/MULTISOURCE.md#selective-host-staging) validates each replica once per batch and copies only requested tensors. [Run the CPU benchmark](examples/deepspeed/bench_zero_staging.py).
+
 ## Overview
 
 ShardMend is a selective recovery runtime for distributed MoE and dense training.

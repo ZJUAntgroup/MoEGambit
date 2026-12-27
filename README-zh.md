@@ -32,6 +32,8 @@ ShardMend（原 MoEGambit）保留了 Python 包名 `moegambit`、`MOEGAMBIT_*` 
 
 [恢复策略](docs/MULTISOURCE.md)优先复用可验证的本地映射和同伴副本，再从 checkpoint 补齐缺失状态。DeepSpeed ZeRO-1/2 恢复先校验所有分组的版本、张量布局和计数器，再写入优化器。参见[对照实验](examples/recovery_compare/README.md)和 [VMM 组件许可](src/vmm_checkpoint/LICENSE)。
 
+DeepSpeed ZeRO-1/2 支持[按需读取主机副本](docs/MULTISOURCE.md#selective-host-staging)。同一批请求只校验一次完整副本，再复制指定张量。[CPU 对照脚本](examples/deepspeed/bench_zero_staging.py)同时检查恢复后的下一步 AdamW 更新。
+
 ## 项目概览
 
 ShardMend 是面向分布式MoE与dense训练的选择性恢复runtime。发生fail-stop rank故障后，

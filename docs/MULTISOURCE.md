@@ -187,6 +187,53 @@ resolver = StagingResolver({locator: loader})
 ```
 
 Use MEMORY_REPLICA sources with the group's exact optimizer identities.
-The loader produces detached CPU values and needs scratch space for one group
-per concurrent read. Keep live updates behind the existing recovery barrier.
+The loader verifies the complete layout and any supplied checksums, then
+copies only the requested values into detached CPU storage. Keep live updates behind the existing recovery barrier.
 This adapter does not remap CUDA allocations or support ZeRO-3.
+
+### Selective host staging
+
+For a snapshot with standard per-identity locators, bind all aliases of the
+**same snapshot** to one loader instance. Register a separate loader per
+snapshot. Never infer owner, holder or generation from an untrusted payload.
+The following assumes a verified assignment, a frozen training boundary and
+the optimizer generation convention used by `memory_replica_sources`.
+
+```python
+from moegambit.replication import memory_replica_sources
+
+sources = memory_replica_sources(snapshot, recovery_epoch=committed.recovery_epoch)
+resolver = StagingResolver({source.locator: loader for source in sources.values()})
+```
+
+The resolver groups only loaders that explicitly opt in. A generation, owner,
+holder, identity or version mismatch invalidates the read. Protocol 2 checksums
+cover entire tensor segments, including unrequested bytes. Selective copying
+saves host allocations and copy traffic but does not reduce wire traffic or
+checksum coverage. The supervisor must still validate the final recovery plan.
+
+When a receiver publishes a snapshot to a reader, the next transfer targeting
+that ring slot gets independent backing storage. Drop reader and loader
+references promptly. Holding old snapshots indefinitely can exceed the ring
+memory budget. An unexported slot is withdrawn before reuse, so a broken
+transfer never exposes partly overwritten data under the previous step.
+
+On CPU staging failure, the join reports the first observed error without
+waiting for unrelated slow reads. Queued reads are cancelled. In-flight I/O
+may continue and must use private destinations and its own deadline. No partial
+result is passed to the state adapter. Recovery must fence the failed attempt
+before retrying.
+
+Run from the repository root with PyTorch installed:
+
+```bash
+PYTHONPATH=src python3 examples/deepspeed/bench_zero_staging.py --repeats 11
+```
+
+Each JSON line compares one full-group copy with one selective read of the
+same checksummed snapshot. Both use a single batched loader invocation.
+Copy bytes are computed from the synthetic tensor layout. Times include
+resolution, thread dispatch, verification and materialization. One warm-up
+per arm and correctness checks are excluded. The script checks all selected
+values and the next AdamW update for the first selected bundle. It does not
+time checkpoint capture, network transfer, CUDA, or distributed restart.

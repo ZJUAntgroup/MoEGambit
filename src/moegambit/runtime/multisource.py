@@ -1,6 +1,6 @@
 """Exact-first bundle planning and opt-in CPU staging for frozen assignments."""
 
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
@@ -72,6 +72,14 @@ class ReadBatch:
     main_thread: bool = False
 
 
+def _read(loader, entries):
+    result = loader(entries)
+    for key in entries:
+        if key not in result or result[key] is None:
+            raise StateUnavailable(f"missing staged state for {key}")
+    return result
+
+
 class StagingResolver:
     """Register only thread-safe CPU loaders. Never schedule collectives here."""
 
@@ -79,15 +87,16 @@ class StagingResolver:
         self.loaders = dict(loaders)
 
     def resolve(self, plan):
-        by_locator = {}
+        batches = {}
         for key, source in sorted(plan.state_sources.items()):
             if not isinstance(source, StateSource) or source.locator not in self.loaders:
                 raise StateUnavailable(f"unregistered source for {key}")
-            by_locator.setdefault(source.locator, {})[key] = source
+            loader = self.loaders[source.locator]
+            group = id(loader) if getattr(loader, "batch_by_loader", False) is True else source.locator
+            batches.setdefault(group, (loader, {}))[1][key] = source
         pending = {}
-        for locator, entries in by_locator.items():
-            loader = self.loaders[locator]
-            batch = ReadBatch(lambda fn=loader, data=MappingProxyType(entries): fn(data),
+        for loader, entries in batches.values():
+            batch = ReadBatch(lambda fn=loader, data=MappingProxyType(entries): _read(fn, data),
                               main_thread=getattr(loader, "main_thread", False))
             pending.update(dict.fromkeys(entries, batch))
         return StateSources(pending)
@@ -105,14 +114,19 @@ def stage(sources, *, workers=4, timeout=120):
     pool = ThreadPoolExecutor(max_workers=min(workers, len(batches)), thread_name_prefix="mg-io")
     try:
         futures = {batch: pool.submit(batch.read) for batch in batches if not batch.main_thread}
-        from concurrent.futures import Future
         for batch in batches:
             if batch.main_thread:
                 futures[batch] = Future()
                 futures[batch].set_result(batch.read())
 
         def finish():
-            if wait(futures.values(), timeout=timeout).not_done:
+            done, pending = wait(futures.values(), timeout=timeout, return_when=FIRST_EXCEPTION)
+            for key, batch in sources.by_identity.items():
+                if isinstance(batch, ReadBatch) and futures[batch] in done:
+                    error = futures[batch].exception()
+                    if error is not None:
+                        raise StateUnavailable(f"staging failed for {key}: {error}") from error
+            if pending:
                 raise StateUnavailable("CPU stage timed out")
             resolved = {}
             for key, value in sources.by_identity.items():

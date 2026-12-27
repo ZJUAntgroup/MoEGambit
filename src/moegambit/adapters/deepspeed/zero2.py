@@ -394,29 +394,48 @@ def zero_replica_loader(*, snapshot, version, owner, holder, generation,
     from moegambit.errors import StateUnavailable
     from moegambit.state.catalog import StateSourceKind
 
-    # Capture layout on the training thread. Workers never touch the engine.
-    layout = [(r.identity, tuple(r.tensor.shape), r.tensor.dtype, r.is_expert)
-              for r in tensor_refs]
-    counters = [(r.identity, r.is_expert) for r in scalar_refs]
+    from copy import deepcopy
+    from moegambit.replication import MemoryReplicaLocator
+    from moegambit.replication.optimizer_memory import _checked_cpu_buffers, _manifest_for_refs
+
+    # Capture metadata on the training thread. Never retain live optimizer refs.
+    layout = _manifest_for_refs(tensor_refs)
+    items = {item["identity"]: item for item in layout[0]}
+    counters = tuple(r.identity for r in scalar_refs)
+    if len(set(items).union(counters)) != len(items) + len(counters):
+        raise StateUnavailable("duplicate ZeRO identity")
+    known = set(items).union(counters)
 
     def read(entries):
-        import torch
         if (not entries or snapshot.owner_rank != owner or snapshot.holder_rank != holder
-                or snapshot.step != version.committed_step or snapshot.generation != generation
-                or any(s.kind != StateSourceKind.MEMORY_REPLICA or s.version != version
-                       for s in entries.values())):
+                or snapshot.step != version.committed_step or snapshot.generation != generation):
             raise StateUnavailable("ZeRO replica source or version mismatch")
-        data = {}
-        tensors = []
-        for key, shape, dtype, expert in layout:
-            data[key] = torch.empty(shape, dtype=dtype, device="cpu")
-            tensors.append(OptimizerTensorRef(key, data[key], expert))
-        scalars = [OptimizerScalarRef(key, data, key, expert) for key, expert in counters]
-        if len(set(data).union(k for k, _ in counters)) != len(layout) + len(counters):
-            raise StateUnavailable("duplicate ZeRO identity")
-        apply_optimizer_snapshot(snapshot, tensors, scalars, restore_expert=True)
-        if not entries.keys() <= data.keys():
-            raise StateUnavailable("unknown ZeRO identity")
-        return {key: data[key] for key in entries}
+        for key, source in entries.items():
+            if (key not in known or source.kind != StateSourceKind.MEMORY_REPLICA
+                    or source.version != version
+                    or source.metadata.get("manifest_hash", snapshot.manifest_hash) != snapshot.manifest_hash
+                    or source.metadata.get("owner", owner) != owner):
+                raise StateUnavailable(f"unexpected ZeRO source for {key}")
+            if source.locator.startswith("memory://") and source.locator != str(
+                    MemoryReplicaLocator(generation, owner, holder, key)):
+                raise StateUnavailable(f"wrong ZeRO replica locator for {key}")
 
+        if not set(counters).issubset(snapshot.scalars):
+            raise StateUnavailable("missing ZeRO optimizer scalar")
+        if any(getattr(buf, "is_cuda", False) for buf in snapshot.buffers.values()):
+            raise StateUnavailable("expected host-resident ZeRO buffers")
+        buffers = _checked_cpu_buffers(snapshot, layout)
+        data = {}
+        for key in entries:
+            if key in items:
+                item = items[key]
+                view = buffers[item["dtype"]].narrow(0, item["offset"], item["numel"])
+                data[key] = view.detach().view(item["shape"]).clone()
+            else:
+                data[key] = deepcopy(snapshot.scalars[key])
+        return data
+
+    # Standard memory:// locators are per identity. Only this pinned, fully
+    # verified snapshot may coalesce its aliases within a single frozen plan.
+    read.batch_by_loader = True
     return read

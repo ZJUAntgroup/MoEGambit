@@ -526,6 +526,7 @@ class Zero2MemoryReplicaManager:
         self._peer_slots: list[Optional[OptimizerMemorySnapshot]] = [
             None for _ in range(self.buffer_slots)
         ]
+        self._exported_slots: set[int] = set()
         self._peer_committed_step = -1
         self._local_replicated_step = -1
         self._failure: Optional[BaseException] = None
@@ -569,6 +570,7 @@ class Zero2MemoryReplicaManager:
             self._local_replicated_step = -1
             self._peer_committed_step = -1
             self._peer_slots = [None for _ in range(self.buffer_slots)]
+            self._exported_slots.clear()
 
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -874,7 +876,14 @@ class Zero2MemoryReplicaManager:
                     )
                 _validate_segments(segments, self.limits)
                 slot_index = int(header["step"]) % len(self._peer_slots)
-                previous = self._peer_slots[slot_index]
+                with self._cv:
+                    # A reader can retain an exported snapshot indefinitely.
+                    # Never overwrite its backing buffers. For an unobserved
+                    # slot, withdraw publication before the first socket write.
+                    previous = None
+                    if slot_index not in self._exported_slots:
+                        previous = self._peer_slots[slot_index]
+                        self._peer_slots[slot_index] = None
                 buffers = {}
                 for segment in segments:
                     dtype_name = str(segment["dtype"])
@@ -893,6 +902,7 @@ class Zero2MemoryReplicaManager:
                 snapshot = OptimizerMemorySnapshot.from_wire(header, buffers)
                 with self._cv:
                     self._peer_slots[slot_index] = snapshot
+                    self._exported_slots.discard(slot_index)
                     self._peer_committed_step = max(
                         self._peer_committed_step, snapshot.step
                     )
@@ -938,6 +948,7 @@ class Zero2MemoryReplicaManager:
                     f"optimizer replica owner={owner_rank} step={step} unavailable; "
                     f"available={available}"
                 )
+            self._exported_slots.add(int(step) % len(self._peer_slots))
             return candidates[0]
 
     def stop_transport(self, clear_failure: bool = False) -> None:
@@ -978,17 +989,11 @@ class Zero2MemoryReplicaManager:
 OptimizerMemoryReplicaManager = Zero2MemoryReplicaManager
 
 
-def apply_optimizer_snapshot(
-    snapshot: OptimizerMemorySnapshot,
-    tensor_refs: list[OptimizerTensorRef],
-    scalar_refs: list[OptimizerScalarRef],
-    *,
-    restore_expert: bool,
-    validate_only: bool = False,
-) -> Mapping[str, Any]:
+def _checked_cpu_buffers(snapshot, layout):
+    """Validate the complete frozen layout before exposing any tensor views."""
     torch = _require_torch()
     _validate_snapshot(snapshot, require_checksums=False)
-    manifest, _totals, manifest_hash = _manifest_for_refs(tensor_refs)
+    manifest, totals, manifest_hash = layout
     compatible_hashes = {
         manifest_hash,
         manifest_hash.removeprefix("sha256:"),
@@ -1000,7 +1005,7 @@ def apply_optimizer_snapshot(
         )
 
     segment_by_dtype = {str(item["dtype"]): item for item in snapshot.segments}
-    if {k: int(v["numel"]) for k, v in segment_by_dtype.items()} != _totals:
+    if {k: int(v["numel"]) for k, v in segment_by_dtype.items()} != totals:
         raise RuntimeError("optimizer snapshot segment layout mismatch")
     cpu_tensors = {}
     for dtype_name, segment in segment_by_dtype.items():
@@ -1018,6 +1023,21 @@ def apply_optimizer_snapshot(
                 buffer, dtype=dtype, count=int(segment["numel"])
             )
 
+    return cpu_tensors
+
+
+def apply_optimizer_snapshot(
+    snapshot: OptimizerMemorySnapshot,
+    tensor_refs: list[OptimizerTensorRef],
+    scalar_refs: list[OptimizerScalarRef],
+    *,
+    restore_expert: bool,
+    validate_only: bool = False,
+) -> Mapping[str, Any]:
+    torch = _require_torch()
+    layout = _manifest_for_refs(tensor_refs)
+    manifest, _, manifest_hash = layout
+    cpu_tensors = _checked_cpu_buffers(snapshot, layout)
     for ref in scalar_refs:
         if (restore_expert or not ref.is_expert) and ref.identity not in snapshot.scalars:
             raise RuntimeError(f"optimizer snapshot scalar missing: {ref.identity}")
