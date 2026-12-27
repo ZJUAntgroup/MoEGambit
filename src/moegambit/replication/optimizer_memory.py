@@ -528,6 +528,7 @@ class Zero2MemoryReplicaManager:
         ]
         self._exported_slots: set[int] = set()
         self._peer_committed_step = -1
+        self._peer_disconnected = False
         self._local_replicated_step = -1
         self._failure: Optional[BaseException] = None
         torch = _require_torch()
@@ -569,6 +570,7 @@ class Zero2MemoryReplicaManager:
         with self._cv:
             self._local_replicated_step = -1
             self._peer_committed_step = -1
+            self._peer_disconnected = False
             self._peer_slots = [None for _ in range(self.buffer_slots)]
             self._exported_slots.clear()
 
@@ -734,6 +736,8 @@ class Zero2MemoryReplicaManager:
                         destination.copy_(
                             ref.tensor.detach().view(-1), non_blocking=True
                         )
+                        if ref.tensor.is_cuda:
+                            ref.tensor.record_stream(self._d2h_stream)
                     event = torch.cuda.Event()
                     event.record(self._d2h_stream)
                     slot.event = event
@@ -789,6 +793,11 @@ class Zero2MemoryReplicaManager:
         with self._cv:
             while self._peer_committed_step < int(step):
                 self._raise_if_failed()
+                if self._peer_disconnected or self._stop.is_set():
+                    raise ConnectionError(
+                        f"optimizer peer disconnected before step {step} committed; "
+                        f"latest={self._peer_committed_step}"
+                    )
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(
@@ -919,6 +928,10 @@ class Zero2MemoryReplicaManager:
         except (ConnectionError, OSError) as exc:
             with self._cv:
                 has_snapshot = self._peer_committed_step >= 0
+                # Keep the last complete copy available after owner loss.
+                # No newer snapshot can arrive on this ring.
+                self._peer_disconnected = True
+                self._cv.notify_all()
             if self._stop.is_set() or has_snapshot:
                 return
             self._set_failure(exc)

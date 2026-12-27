@@ -324,8 +324,7 @@ class DeepSpeedZero2Replica:
     def before_step(self, step: int) -> None:
         if step < 0:
             return
-        for manager in self.managers.values():
-            manager.wait_until_replicated(int(step))
+        self.wait_until_replicated(step)
 
     def after_step(self, step: int) -> dict[str, Any]:
         return {
@@ -354,8 +353,12 @@ class DeepSpeedZero2Replica:
             apply_optimizer_snapshot(snapshot, tensors, scalars, restore_expert=True)
 
     def wait_until_replicated(self, step: int) -> None:
+        if not self.managers or set(self.managers) != set(self._group_indices):
+            raise DeepSpeedZero2Error("incomplete optimizer replica groups")
         for manager in self.managers.values():
             manager.wait_until_replicated(int(step))
+            if manager.local_replicated_step != int(step):
+                raise DeepSpeedZero2Error("unexpected optimizer replica version")
 
     def export_peer_snapshots(
         self, step: int

@@ -181,7 +181,9 @@ def test_transfer_failure_blocks_update(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["epoch", "step", "gate", None])
-def test_replacement_and_first_update_gate(monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_replacement_and_first_update_gate(monkeypatch, tmp_path, failure, overlap):
+    monkeypatch.setenv("MOEGAMBIT_ZERO2_REPLICA_OVERLAP", str(int(overlap)))
     model, reference = Model(), Model()
     history = []
     optimizer = Optimizer()
@@ -252,6 +254,7 @@ def test_replacement_and_first_update_gate(monkeypatch, tmp_path, failure):
         engine._take_model_step()
         assert history[-3:] == ["expert_layers_ready", "update", "update"]
         assert not runtime.recovery_contract["gpu_layer_fence_pending"]
+        assert runtime.replica_stats()["pending_step"] == (19 if overlap else None)
     runtime.close()
 
 

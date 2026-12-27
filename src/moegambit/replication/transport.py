@@ -76,8 +76,9 @@ def send_json(
         raise TransportIntegrityError(
             f"replication header exceeds {limits.max_header_bytes} bytes"
         )
-    sock.sendall(struct.pack("!Q", len(data)))
-    sock.sendall(data)
+    # Keep small ACKs in one write so the length prefix cannot stall the
+    # body behind a delayed TCP acknowledgement. Payloads still stream.
+    sock.sendall(struct.pack("!Q", len(data)) + data)
 
 
 def receive_exact(sock: socket.socket, size: int) -> bytes:

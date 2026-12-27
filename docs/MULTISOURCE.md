@@ -403,3 +403,68 @@ count, `GPU_LAYER_RESTORE complete` and `GPU_LAYER_RESTORE fence complete`.
 An eager fallback must be recorded as such. Compare fault-to-first-committed-
 update latency, including the fence, and validate subsequent losses against
 the eager arm. TRAIN_READY precedes full materialization in this mode.
+
+### Overlapping optimizer replication
+
+Set `MOEGAMBIT_ZERO2_REPLICA_OVERLAP=1` on every DeepSpeed worker and spare.
+This opt-in mode works with the ZeRO-1/2 peer replica path, including dense
+and AutoEP hot replacement. The default (`0`) waits after each update.
+
+After update t, the runtime stages the master weights, optimizer tensors
+and counters in the configured replication scope. The next forward and
+backward passes can run while the copy stream, checksum and TCP transfer
+finish. The first mutation at t+1 waits for every replica group to confirm
+version t. This limits the backlog to one update and works with one host
+staging slot. The optimizer must leave these tensors unchanged during forward
+and backward. Pinned host memory and spare transfer bandwidth help overlap.
+The number of bytes replicated per update stays the same.
+
+Initial and rebuilt rings confirm the first snapshot synchronously.
+The runtime drains pending work before engine checkpoint saves, safe-point
+fault injection, recovery handoff and normal shutdown. Call
+`runtime.flush_replica(int(engine.global_steps))` before publishing completion
+or using a custom checkpoint writer. A failure during an unconfirmed update
+can require checkpoint restart. An exact completed snapshot remains readable
+after owner disconnect, while a missing version fails immediately once the
+disconnect is detected. The injected safe-point test forces confirmation
+before the fault and therefore excludes the unconfirmed interval.
+
+#### Local check
+
+Two CPU AdamW workers use the real single-slot TCP transport. Sleep models
+forward/backward time. Each trial includes the last confirmation, restores
+the peer snapshots and checks exact equality both before and after the next
+AdamW update. Each arm warms up once and runs in alternating order. Reported
+times are medians across trials of the slower worker's average per step.
+
+```bash
+for ms in 0 6; do
+  CUDA_VISIBLE_DEVICES="" PYTHONPATH=src OMP_NUM_THREADS=1 \
+    python3 examples/deepspeed/bench_replica_overlap.py --compute-ms "$ms" --steps 20 --repeats 7
+done
+```
+
+#### Cluster comparison
+
+Use the topology and address settings above. Run the two arms separately
+with the same data, seed and fault step. Use a fresh run ID per arm and
+repeat. For ZeRO-2 with replacement use `TEST_MODE=combined`. For the small
+dense example use `examples/deepspeed/run_dense.sh` on two workers and one
+spare. Keep rank 0 alive in both arms to time the entire window.
+
+```bash
+export RUN_ROOT=/personal/111result/shardmend/replica_overlap
+export TEST_MODE=hot_swap FAULT_INJECT_NODE=0 FAULT_INJECT_LOCAL_RANK=1
+export MOEGAMBIT_ZERO2_REPLICA_OVERLAP=1  # use 0 for synchronous confirmation
+export RUN_ID="${TEST_MODE}_overlap_${MOEGAMBIT_ZERO2_REPLICA_OVERLAP}_01"
+export DRY_RUN=1  # set to 0 after checking the launch command
+bash examples/deepspeed/run_hot_spare.sh
+```
+
+Compare `rank0_window_seconds` in each case's `state/completed.json` only
+when `rank0_window_start_step` and `global_step` match across arms. The timer
+includes the final drain and barrier. A replacement rank 0 measures only its
+own suffix. Compare the loss sequence, recovery contract and confirmed step.
+`rank0_replica_stats.ack_wait_seconds` counts exposed waits for update ACKs
+in that process, excluding bootstrap and ring rebuild. A lower wait alone
+does not establish a shorter job if transfers contend with collectives.

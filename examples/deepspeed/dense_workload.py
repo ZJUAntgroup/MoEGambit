@@ -12,6 +12,7 @@ import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 import torch
@@ -177,6 +178,8 @@ def main() -> None:
         dist.barrier()
         report_worker_phase("train_barrier_done", rank)
 
+    window_start = time.monotonic()
+    window_start_step = int(engine.global_steps)
     while int(engine.global_steps) < args.train_iters:
         step = int(engine.global_steps) + 1
         if step == 1:
@@ -197,14 +200,16 @@ def main() -> None:
         inject_failure(args, engine, rank)
 
     if runtime.zero2 is not None:
-        for manager in runtime.zero2.managers.values():
-            manager.wait_until_replicated(int(engine.global_steps))
+        runtime.flush_replica(int(engine.global_steps))
     dist.barrier()
     if rank == 0:
         result = {
             "global_step": int(engine.global_steps),
             "restart_count": epoch(),
             "model_kind": "dense",
+            "rank0_replica_stats": runtime.replica_stats(),
+            "rank0_window_start_step": window_start_step,
+            "rank0_window_seconds": time.monotonic() - window_start,
             "recovery_contract": runtime.recovery_contract,
         }
         path = Path(args.state_dir) / "completed.json"

@@ -51,6 +51,7 @@ export PYTHONPATH="${ROOT}/src:${ROOT}/DeepSpeed${PYTHONPATH:+:${PYTHONPATH}}"
 export MOEGAMBIT_MODEL_KIND=dense
 export MOEGAMBIT_HOT_SWAP=1
 export MOEGAMBIT_ZERO2=0
+export MOEGAMBIT_ZERO2_REPLICA_OVERLAP="${MOEGAMBIT_ZERO2_REPLICA_OVERLAP:-0}"
 export MOEGAMBIT_DEEPSPEED_HYBRID_RESTORE=1
 export MOEGAMBIT_DEEPSPEED_INPROCESS_RECOVERY=1
 export MOEGAMBIT_DEEPSPEED_RECOVERY_STRATEGY=rank_in_process_hybrid
@@ -110,6 +111,7 @@ cd "$ROOT"
 if (( NODE_RANK == 0 )); then
   python3 - "$STATE_DIR/completed.json" "$TRAIN_ITERS" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -121,6 +123,10 @@ assert result["global_step"] == int(sys.argv[2]), result
 assert result["restart_count"] >= 1, result
 assert result["recovery_contract"]["mode"] == "rank_in_process_peer", result
 assert result["recovery_contract"]["expert_staleness"] == 0, result
+stats = result["rank0_replica_stats"]
+expected = os.environ["MOEGAMBIT_ZERO2_REPLICA_OVERLAP"].strip().lower()
+assert stats["overlap"] == (expected in {"1", "true", "yes", "on"}), stats
+assert stats["pending_step"] is None and not stats["aborted"], stats
 print(f"[dense-deepspeed] PASS step={result['global_step']}")
 PY
 fi

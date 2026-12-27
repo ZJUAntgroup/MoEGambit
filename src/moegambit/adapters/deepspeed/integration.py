@@ -147,6 +147,14 @@ class DeepSpeedRecoveryRuntime:
         self._layer_fence = None
         self._layer_aborted = False
         self._step_lock = threading.RLock()
+        self._replica_overlap = (settings.zero2 or settings.hybrid_restore) and env_bool(
+            "MOEGAMBIT_ZERO2_REPLICA_OVERLAP", False
+        )
+        self._pending_replica: tuple[int, int] | None = None
+        self._replica_aborted = False
+        self._replica_wait_seconds = 0.0
+        self._replica_confirmations = 0
+        self._original_save = getattr(engine, "save_checkpoint", None)
         self._recovery_freeze = threading.Event()
         self._peer_optimizer_state: dict[str, Any] | None = None
         self.recovery_contract: dict[str, Any] | None = None
@@ -538,13 +546,14 @@ class DeepSpeedRecoveryRuntime:
         try:
             command = self._wait_for_rank_recovery_command(step)
             recovery_epoch = int(command["epoch"])
+            # Drain the old ring before changing the generation.
+            self.flush_replica(step)
             self.current_recovery_epoch = recovery_epoch
             self._report_rank_event(
                 "rank_recovery_phase",
                 epoch=recovery_epoch,
                 phase="optimizer_replica_capture_start",
             )
-            old_zero2.wait_until_replicated(int(step))
             peer_optimizer = old_zero2.export_peer_snapshots(int(step))
             for manager in old_zero2.managers.values():
                 manager.stop_transport()
@@ -575,6 +584,7 @@ class DeepSpeedRecoveryRuntime:
             )
             self.zero2.prepare()
             self.zero2.start(int(step))
+            self.zero2.wait_until_replicated(int(step))
             self._report_rank_event(
                 "rank_recovery_ready",
                 epoch=recovery_epoch,
@@ -630,8 +640,58 @@ class DeepSpeedRecoveryRuntime:
         if self.recovery_contract is not None:
             self.recovery_contract["gpu_layer_fence_pending"] = False
 
+    def replica_stats(self) -> dict[str, Any]:
+        """Rank-local training waits, excluding bootstrap and ring rebuild."""
+        return {
+            "overlap": self._replica_overlap,
+            "confirmed_updates": self._replica_confirmations,
+            "ack_wait_seconds": self._replica_wait_seconds,
+            "pending_step": self._pending_replica[1] if self._pending_replica else None,
+            "aborted": self._replica_aborted,
+        }
+
+    def flush_replica(self, step: int) -> None:
+        """Confirm the peer's exact snapshot before a mutation or handoff."""
+        with self._step_lock:
+            if self._replica_aborted:
+                raise RuntimeError("optimizer replication aborted, restart required")
+            if self.zero2 is None and self._pending_replica is None:
+                return
+            try:
+                if self._pending_replica is None:
+                    self.zero2.wait_until_replicated(step)
+                    return
+                if (
+                    self._pending_replica != (self.current_recovery_epoch, step)
+                    or self.step_transaction.committed_step != step
+                    or int(self.engine.global_steps) != step
+                ):
+                    raise RuntimeError("optimizer replica epoch or step mismatch")
+                started = time.monotonic()
+                self.zero2.wait_until_replicated(step)
+                self._replica_wait_seconds += time.monotonic() - started
+                self.step_transaction.mark_optimizer_snapshot(step)
+                # A manual flush during a forward must preserve its failure phase.
+                if self.step_transaction.phase is StepPhase.OPTIMIZER_AFTER:
+                    self.step_transaction.mark_step_safe(step)
+                self._replica_confirmations += 1
+                self._pending_replica = None
+            except BaseException as exc:
+                self._replica_aborted = True
+                self._record_training_failure(exc)
+                raise
+
     def _install_optimizer_step_hook(self) -> None:
         runtime = self
+
+        if self._replica_overlap and self._original_save is not None:
+            def save_after_replication(*args, **kwargs):
+                with runtime._step_lock:
+                    if runtime._pending_replica is not None or runtime._replica_aborted:
+                        runtime.flush_replica(int(runtime.engine.global_steps))
+                    return runtime._original_save(*args, **kwargs)
+
+            self.engine.save_checkpoint = save_after_replication
 
         def wrapped_take_model_step(*args, **kwargs):
             while True:
@@ -644,6 +704,9 @@ class DeepSpeedRecoveryRuntime:
                 break
             try:
                 before = int(getattr(runtime.engine, "global_steps", 0))
+                pending = runtime._pending_replica is not None
+                if pending or runtime._replica_aborted:
+                    runtime.flush_replica(before)
                 if runtime._layer_fence is not None:
                     runtime._finish_layer_restore(before)
                 if runtime.step_transaction.committed_step != before:
@@ -652,8 +715,12 @@ class DeepSpeedRecoveryRuntime:
                         runtime.step_transaction.mark_optimizer_snapshot(before)
                 runtime.step_transaction.begin_step(before)
                 runtime.step_transaction.enter(StepPhase.OPTIMIZER_BEFORE)
-                if runtime.zero2 is not None:
-                    runtime.zero2.before_step(before)
+                if runtime.zero2 is not None and not pending:
+                    try:
+                        runtime.zero2.before_step(before)
+                    except BaseException:
+                        runtime._replica_aborted = True
+                        raise
                     runtime.step_transaction.mark_optimizer_snapshot(before)
                 runtime.step_transaction.enter(StepPhase.OPTIMIZER_DURING)
                 result = runtime._original_take_model_step(*args, **kwargs)
@@ -661,10 +728,10 @@ class DeepSpeedRecoveryRuntime:
                 if after > before:
                     runtime.step_transaction.mark_optimizer_applied(after)
                     if runtime.zero2 is not None:
+                        runtime._pending_replica = (runtime.current_recovery_epoch, after)
                         runtime.zero2.after_step(after)
-                        runtime.zero2.wait_until_replicated(after)
-                        runtime.step_transaction.mark_optimizer_snapshot(after)
-                        runtime.step_transaction.mark_step_safe(after)
+                        if not runtime._replica_overlap:
+                            runtime.flush_replica(after)
                     runtime._maybe_checkpoint(after)
                 else:
                     runtime.step_transaction.mark_optimizer_noop()
@@ -690,6 +757,8 @@ class DeepSpeedRecoveryRuntime:
             or self._checkpoint_in_progress
         ):
             return
+        if self._pending_replica is not None or self._replica_aborted:
+            self.flush_replica(step)
         self._checkpoint_in_progress = True
         self.step_transaction.begin_checkpoint(step)
         try:
@@ -735,6 +804,15 @@ class DeepSpeedRecoveryRuntime:
             self, "_last_failure_id", None
         ):
             return self.last_failure_decision
+        if self._pending_replica is not None or self._replica_aborted:
+            self._replica_aborted = True
+            decision = FailureDecision(
+                FailureAction.CHECKPOINT_RESTART,
+                self.step_transaction.checkpoint_step,
+                decision.phase,
+                decision.optimizer_dirty,
+                "optimizer replica was not confirmed for the current step",
+            )
         if self._layer_fence is not None:
             self._layer_aborted = True
             decision = FailureDecision(
@@ -783,10 +861,16 @@ class DeepSpeedRecoveryRuntime:
         if self._layer_fence is not None and not self._layer_aborted:
             self._record_training_failure(RuntimeError("closed before expert restore commit"))
         self._discard_layer_restore()
-        if not self._layer_aborted:
-            self.engine._take_model_step = self._original_take_model_step
-        if self.zero2 is not None:
-            self.zero2.close()
+        try:
+            if self._pending_replica is not None and not self._replica_aborted:
+                self.flush_replica(int(self.engine.global_steps))
+            if not self._layer_aborted and not self._replica_aborted:
+                self.engine._take_model_step = self._original_take_model_step
+                if self._replica_overlap and self._original_save is not None:
+                    self.engine.save_checkpoint = self._original_save
+        finally:
+            if self.zero2 is not None:
+                self.zero2.close()
 
     def wait_for_failure_commit(self, step: int) -> None:
         if not self.settings.inprocess_recovery:
@@ -795,7 +879,7 @@ class DeepSpeedRecoveryRuntime:
             raise RuntimeError(
                 "failure injection requires optimizer peer replication"
             )
-        self.zero2.wait_until_replicated(int(step))
+        self.flush_replica(int(step))
 
     def wait_for_recovery_preemption(self, step: int) -> None:
         """Hold the synthetic safe point during rank-granular recovery."""

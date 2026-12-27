@@ -177,6 +177,7 @@ export MOEGAMBIT_ZERO2_REPLICATION_TIMEOUT="${MOEGAMBIT_ZERO2_REPLICATION_TIMEOU
 # One local staging slot plus one peer slot. Two slots would use roughly four
 # optimizer shards of host memory per rank for this 30B-class model.
 export MOEGAMBIT_ZERO2_BUFFER_SLOTS="${MOEGAMBIT_ZERO2_BUFFER_SLOTS:-1}"
+export MOEGAMBIT_ZERO2_REPLICA_OVERLAP="${MOEGAMBIT_ZERO2_REPLICA_OVERLAP:-0}"
 export MOEGAMBIT_RELAY_RANK_LOG="${MOEGAMBIT_RELAY_RANK_LOG:-key}"
 export MOEGAMBIT_DEEPSPEED_LOG_LEVEL="${MOEGAMBIT_DEEPSPEED_LOG_LEVEL:-info}"
 export MOEGAMBIT_LAUNCHER_LOG_LEVEL="${MOEGAMBIT_LAUNCHER_LOG_LEVEL:-warning}"
@@ -254,7 +255,7 @@ validate_case() {
   "${PYTHON_BIN}" - \
     "${completion}" "${state_dir}/fault_injected.json" \
     "${expect_fault}" "${expect_zero2}" "${TRAIN_ITERS}" \
-    "${FAULT_INJECT_STEP}" <<'PY'
+    "${FAULT_INJECT_STEP}" "${MOEGAMBIT_ZERO2_REPLICA_OVERLAP}" <<'PY'
 import json
 import pathlib
 import sys
@@ -265,6 +266,7 @@ expect_fault = sys.argv[3] == "1"
 expect_zero2 = sys.argv[4] == "1"
 train_iters = int(sys.argv[5])
 fault_step = int(sys.argv[6])
+expect_overlap = sys.argv[7].strip().lower() in {"1", "true", "yes", "on"}
 state = json.loads(completion.read_text(encoding="utf-8"))
 
 assert state["global_step"] == train_iters, state
@@ -293,6 +295,9 @@ expect_optimizer_replica = (
     ] == "current_step_peer_replica"
 )
 if expect_zero2 or expect_optimizer_replica:
+    stats = state["rank0_replica_stats"]
+    assert stats["overlap"] == expect_overlap, stats
+    assert stats["pending_step"] is None and not stats["aborted"], stats
     replicas = state.get("zero2_replication")
     assert replicas, "optimizer replication summary is missing"
     for namespace, replica in replicas.items():
@@ -406,6 +411,7 @@ run_case() {
 "optimizer_peer_replica=${hot_swap} replica_scope=${MOEGAMBIT_ZERO2_REPLICA_SCOPE} "\
 "replica_failure_domain=${MOEGAMBIT_REPLICA_FAILURE_DOMAIN_SIZE} "\
 "resident_standby=${MOEGAMBIT_STANDBY_RESIDENT} gpu_layer_restore=${MOEGAMBIT_GPU_LAYER_RESTORE} "\
+"replica_overlap=${MOEGAMBIT_ZERO2_REPLICA_OVERLAP} "\
 "packed_experts=${DEEPSPEED_MOEGAMBIT_PACKED_EXPERT_CHECKPOINT} "\
 "packed_cache=${MOEGAMBIT_STANDBY_PACKED_EXPERT_CACHE} layer_pipeline=${MOEGAMBIT_STANDBY_LAYER_PIPELINE} "\
 "recovery_gpu_build=${MOEGAMBIT_RECOVERY_GPU_MODEL_BUILD} "\

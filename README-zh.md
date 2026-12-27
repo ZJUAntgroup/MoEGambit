@@ -38,6 +38,8 @@ DeepSpeed 单 rank 接管只等待指定的备用进程，整节点接管仍需�
 
 DeepSpeed 在校验当前层、固定主机内存时可[并行读取下一层专家分片](docs/MULTISOURCE.md#layer-prefetch-and-expert-restore-checks)。Megatron 在复制专家权重前检查专家分片和优化器状态。
 
+DeepSpeed ZeRO-1/2 支持[优化器副本传输与下一步前反向计算并行](docs/MULTISOURCE.md#overlapping-optimizer-replication)。每个副本组确认上一步状态后才允许再次更新参数。[TCP 对照脚本](examples/deepspeed/bench_replica_overlap.py)。
+
 DeepSpeed AutoEP 支持实验性 [GPU 分层按需恢复](docs/MULTISOURCE.md#on-demand-gpu-expert-restore)。替换进程计算当前层时并行传输下一层，首次更新前所有 rank 确认恢复完成。[单卡 BF16 对照脚本](examples/deepspeed/bench_gpu_layer_restore.py)。
 
 ## 项目概览

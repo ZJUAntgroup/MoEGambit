@@ -48,8 +48,13 @@ def test_ring_neighbors_use_the_next_dp_rank_as_backup_holder():
         zero2.ring_neighbors([1], 1)
 
 
-@pytest.mark.parametrize("slots", [1, 2])
-def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch, slots):
+@pytest.mark.parametrize("slots,device", [
+    (1, "cpu"), (2, "cpu"),
+    pytest.param(1, "cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires CUDA replica staging"
+    )),
+])
+def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch, slots, device):
     registry = _EndpointRegistry()
     real_create_connection = zero2.socket.create_connection
     connection_attempts = 0
@@ -70,6 +75,7 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch, slots)
         torch.tensor([4.0, 5.0]),
         torch.tensor([6.0]),
     )
+    rank0_tensors = tuple(tensor.to(device) for tensor in rank0_tensors)
     rank1_tensors = tuple(torch.zeros_like(tensor) for tensor in rank0_tensors)
 
     manager0 = zero2.Zero2MemoryReplicaManager(
@@ -119,8 +125,8 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch, slots)
             restore_expert=False,
         )
 
-        assert torch.equal(destination[0], rank0_tensors[0])
-        assert torch.equal(destination[2], rank0_tensors[2])
+        assert torch.equal(destination[0], rank0_tensors[0].cpu())
+        assert torch.equal(destination[2], rank0_tensors[2].cpu())
         assert torch.equal(destination[1], torch.tensor([-1.0]))
         assert torch.equal(destination[3], torch.tensor([-2.0]))
         assert summary["step"] == 7
@@ -146,6 +152,13 @@ def test_optimizer_snapshot_h2h_commit_and_nonexpert_restore(monkeypatch, slots)
 
         with pytest.raises(RuntimeError, match="unavailable"):
             manager1.get_peer_snapshot(owner_rank=0, step=9)
+        manager0.stop_transport()
+        # Once the owner disconnects, waiting for an unpublished version must
+        # fail without waiting for the normal replication timeout.
+        with pytest.raises(ConnectionError, match="disconnected before step 9"):
+            manager1.wait_until_peer_committed(9, timeout=2)
+        manager1.wait_until_peer_committed(8)
+        assert manager1.get_peer_snapshot(owner_rank=0, step=8).step == 8
     finally:
         manager0.stop_transport()
         manager1.stop_transport()

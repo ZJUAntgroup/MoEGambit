@@ -1336,6 +1336,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         torch_dist.barrier()
         report_worker_phase("train_barrier_done", rank)
 
+    window_start = time.monotonic()
+    window_start_step = int(engine.global_steps)
     while int(engine.global_steps) < args.train_iters:
         iteration_started = time.monotonic()
         if int(engine.global_steps) == 0:
@@ -1365,10 +1367,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         maybe_inject_fault(args, rank, step, engine)
 
     if runtime is not None and runtime.zero2 is not None:
-        for manager in runtime.zero2.managers.values():
-            manager.wait_until_replicated(int(engine.global_steps))
+        runtime.flush_replica(int(engine.global_steps))
     torch_dist.barrier()
     if rank == 0:
+        window_seconds = time.monotonic() - window_start
         zero2_replication = None
         if runtime is not None and runtime.zero2 is not None:
             zero2_replication = {
@@ -1410,6 +1412,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "expert_parallel_size": args.expert_parallel_size,
                     "zero_stage": args.zero_stage,
                     "zero2_replication": zero2_replication,
+                    "rank0_replica_stats": runtime.replica_stats() if runtime else None,
+                    "rank0_window_start_step": window_start_step,
+                    "rank0_window_seconds": window_seconds,
                     "recovery_contract": (
                         runtime.recovery_contract
                         if runtime is not None
