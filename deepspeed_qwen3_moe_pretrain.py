@@ -1336,6 +1336,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         torch_dist.barrier()
         report_worker_phase("train_barrier_done", rank)
 
+    fault_start = resume_seconds = None
+    final_loss = None
     window_start = time.monotonic()
     window_start_step = int(engine.global_steps)
     while int(engine.global_steps) < args.train_iters:
@@ -1359,15 +1361,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         elapsed = time.monotonic() - iteration_started
         if rank == 0:
             loss_value = float(loss.detach().float().mean().cpu())
+            final_loss = loss_value
+            if fault_start is not None and step == args.fault_step + 1:
+                resume_seconds = time.monotonic() - fault_start
             log(
                 f"iteration {step}/{args.train_iters} "
                 f"loss={loss_value:.6f} elapsed_s={elapsed:.3f}",
                 rank=rank,
             )
+        if rank == 0 and step == args.fault_step:
+            fault_start = time.monotonic()
         maybe_inject_fault(args, rank, step, engine)
 
     if runtime is not None and runtime.zero2 is not None:
         runtime.flush_replica(int(engine.global_steps))
+    if args.fault_step >= 0 and rank == args.fault_rank and runtime and runtime.recovery_contract:
+        (Path(args.state_dir) / "replacement.json").write_text(
+            json.dumps(runtime.recovery_contract, sort_keys=True), encoding="utf-8")
     torch_dist.barrier()
     if rank == 0:
         window_seconds = time.monotonic() - window_start
@@ -1415,6 +1425,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "rank0_replica_stats": runtime.replica_stats() if runtime else None,
                     "rank0_window_start_step": window_start_step,
                     "rank0_window_seconds": window_seconds,
+                    "rank0_final_loss": final_loss,
+                    "safe_point_to_next_step_s": resume_seconds,
                     "recovery_contract": (
                         runtime.recovery_contract
                         if runtime is not None

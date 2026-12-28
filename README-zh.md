@@ -867,3 +867,20 @@ ShardMend 自有 runtime 代码使用根目录的
 各自上游许可证和 notice。重新分发前，请检查 [LEGAL.md](LEGAL.md)、
 [Megatron-LM/LICENSE](Megatron-LM/LICENSE) 和
 [DeepSpeed/LICENSE](DeepSpeed/LICENSE)。
+
+### 32 卡训练与 40 卡热备对照
+
+在所有节点使用同一提交、全新的 SUITE_ID、相同的 MASTER_ADDR 和端口。
+每节点 8 卡，NODE_RANK 从 0 开始。要求 Linux CUDA、PyTorch、Transformers 5+
+及本仓库的 DeepSpeed。DATA_PATH 指向共享 Megatron 数据前缀，不带 .idx 后缀。
+LOG_DIR 和 CKPT_ROOT 分别指定共享结果目录与临时 checkpoint 根目录。
+
+- 4 节点执行 `bash run_test_p0.sh 32`。PP1 EP8 ZeRO-2，比较同步与并行复制。
+- 5 节点执行 `bash run_test_p0.sh 40`。另设 ELASTIC_WATCHER_ADDR 为第 5 节点地址。
+  PP4 EP8 ZeRO-1，保持并行复制开启，依次测试基线、直接接收、局部通信组、并行预热和三项组合。
+  第 10 步保存，第 12 步注入 rank 1 故障，第 16 步结束。每轮保留五份完整 checkpoint。
+  MIN_FREE_GIB 可设置每组启动前剩余空间下限。默认仅打印剩余空间。
+- DRY_RUN=1 预演。REPEATS 默认 1，偶数轮逆序。
+  节点 0 自动汇总，也可执行 `bash run_test_p0.sh results` 重算。
+  comparison.csv 的 recovery_s 从节点 0 进入安全点计至下一步 loss 可读，含等待和计算。
+  result.json 按组报告中位数。两种规模的并行布局不同，只在各自组内比较。

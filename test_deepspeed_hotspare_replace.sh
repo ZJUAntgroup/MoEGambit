@@ -330,6 +330,7 @@ run_case() {
   local port_offset="$6"
   local case_root="${RUN_ROOT}/${case_name}"
   local checkpoint_dir="${case_root}/checkpoint"
+  if [[ -n "${P0_CKPT_ROOT:-}" ]]; then checkpoint_dir="$P0_CKPT_ROOT/$RUN_ID/$case_name"; fi
   local state_dir="${case_root}/state"
   local case_port=$((BASE_MASTER_PORT + port_offset))
   local coordinator_port=$((HOT_SPARE_PORT + port_offset))
@@ -524,7 +525,7 @@ fi
 
 case "${TEST_MODE}" in
   hot_swap)
-    run_case hot_swap_pp8_ep8 8 1 1 0 0
+    run_case "hot_swap_pp${HOT_SWAP_PP:-8}_ep${EP_SIZE}" "${HOT_SWAP_PP:-8}" 1 1 0 0
     ;;
   zero2)
     run_case zero2_pp1_ep8 1 2 0 1 20
@@ -533,7 +534,7 @@ case "${TEST_MODE}" in
     run_case combined_pp1_ep8 1 2 1 1 40
     ;;
   all)
-    run_case hot_swap_pp8_ep8 8 1 1 0 0
+    run_case "hot_swap_pp${HOT_SWAP_PP:-8}_ep${EP_SIZE}" "${HOT_SWAP_PP:-8}" 1 1 0 0
     run_case zero2_pp1_ep8 1 2 0 1 20
     ;;
 esac
