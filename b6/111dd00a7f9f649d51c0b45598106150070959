@@ -1,0 +1,34 @@
+README-zh.md
+  s_3ec57997cf7838::t_5ba52e0827e053 870-886
+examples/deepspeed/p0_suite.py
+  s_3ec57997cf7838::t_6d3a53a2d23afc 1-8,10-116,119-128,134-147,149-165
+  s_3ec57997cf7838::t_5ba52e0827e053 9,117-118,129-133,148
+deepspeed_qwen3_moe_pretrain.py
+  s_3ec57997cf7838::t_6d3a53a2d23afc 1339-1340,1364-1366,1372-1373,1378-1380,1428-1429
+run_test_p0.sh
+  s_3ec57997cf7838::t_6d3a53a2d23afc 1-4
+test_deepspeed_hotspare_replace.sh
+  s_3ec57997cf7838::t_6d3a53a2d23afc 333,528,537
+tests/unit/test_p0_suite.py
+  s_3ec57997cf7838::t_5ba52e0827e053 1-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "b6111dd00a7f9f649d51c0b45598106150070959",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_5ba52e0827e053": 121,
+    "t_6d3a53a2d23afc": 121
+  }
+}
