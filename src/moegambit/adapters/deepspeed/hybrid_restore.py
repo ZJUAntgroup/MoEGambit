@@ -206,9 +206,25 @@ def _new_restore_group(ranks: list[int]):
         raise DeepSpeedHybridRestoreError(
             "restore process groups are recovery-only"
         )
+    if os.getenv("MOEGAMBIT_LOCAL_PAIRS") == "1":
+        import torch.distributed as dist
+        if dist.get_rank() not in ranks:
+            return None
+        return dist.new_group(ranks=sorted(ranks), backend="nccl",
+                              use_local_synchronization=True)
     from deepspeed import comm as dist
 
     return dist.new_group(ranks=ranks)
+
+
+def _restore_pair(plan, cache):
+    ranks = [plan.source_rank, plan.replacement_rank]
+    if cache is None:
+        return _new_restore_group(ranks)
+    key = tuple(sorted(ranks))
+    if key not in cache:
+        cache[key] = _new_restore_group(ranks)
+    return cache[key]
 
 
 def is_expert_parameter(parameter: Any) -> bool:
@@ -494,6 +510,7 @@ def restore_non_expert_model_from_peer(
     *,
     replacement_ranks: Iterable[int],
     expected_step: int,
+    pair_cache=None,
 ) -> dict[str, Any]:
     """Overwrite replacement non-expert state from a current-step DP peer.
 
@@ -523,9 +540,7 @@ def restore_non_expert_model_from_peer(
     local_roles = []
 
     for ordinal, plan in enumerate(plans):
-        pair_group = _new_restore_group(
-            [plan.source_rank, plan.replacement_rank]
-        )
+        pair_group = _restore_pair(plan, pair_cache)
         if rank not in (plan.source_rank, plan.replacement_rank):
             continue
 
@@ -655,6 +670,9 @@ def _validate_optimizer_peer_entry(
     local_manifest: list[dict[str, Any]],
     local_manifest_hash: str,
 ) -> None:
+    entry = dict(entry)
+    if isinstance(entry.get("manifest_hash"), str):
+        entry["manifest_hash"] = entry["manifest_hash"].removeprefix("sha256:")
     remote_manifest = entry.get("manifest")
     if not isinstance(remote_manifest, list):
         raise DeepSpeedHybridRestoreError(
@@ -697,6 +715,7 @@ def restore_non_expert_optimizer_from_peer(
     peer_optimizer_state: dict[str, Any] | None,
     replacement_ranks: Iterable[int],
     expected_step: int,
+    pair_cache=None,
 ) -> dict[str, Any]:
     """Restore a failed ZeRO shard from the current replica held by its peer."""
     import torch
@@ -720,13 +739,12 @@ def restore_non_expert_optimizer_from_peer(
     rank = dist.get_rank()
     copied_tensors = 0
     copied_scalars = 0
+    direct_receive_bytes = 0
     copied_bytes = 0
     local_roles = []
 
     for ordinal, plan in enumerate(plans):
-        pair_group = _new_restore_group(
-            [plan.source_rank, plan.replacement_rank]
-        )
+        pair_group = _restore_pair(plan, pair_cache)
         if rank not in (plan.source_rank, plan.replacement_rank):
             continue
 
@@ -883,28 +901,34 @@ def restore_non_expert_optimizer_from_peer(
                     1, chunk_bytes // destination.element_size()
                 )
                 staging_numel = min(chunk_numel, destination.numel())
-                staging = torch.empty(
-                    staging_numel,
-                    dtype=destination.dtype,
-                    device=engine.device,
-                )
+                direct = (rank == plan.replacement_rank and destination.is_cuda
+                          and os.getenv("MOEGAMBIT_DIRECT_RECEIVE") == "1")
+                staging = None
+                if not direct:
+                    staging = torch.empty(
+                        staging_numel, dtype=destination.dtype, device=engine.device,
+                    )
                 for offset in range(0, destination.numel(), chunk_numel):
                     count = min(
                         chunk_numel, destination.numel() - offset
                     )
-                    transfer = staging.narrow(0, 0, count)
+                    transfer = (destination.narrow(0, offset, count) if direct
+                                else staging.narrow(0, 0, count))
                     if rank == plan.source_rank:
                         transfer.copy_(
                             source_cpu.narrow(0, offset, count),
-                            non_blocking=False,
+                            non_blocking=source_cpu.is_pinned(),
                         )
                     dist.broadcast(
                         transfer, src=plan.source_rank, group=pair_group
                     )
                     if rank == plan.replacement_rank:
-                        destination.narrow(0, offset, count).copy_(
-                            transfer, non_blocking=False
-                        )
+                        if direct:
+                            direct_receive_bytes += transfer.numel() * transfer.element_size()
+                        else:
+                            destination.narrow(0, offset, count).copy_(
+                                transfer, non_blocking=False
+                            )
                         copied_bytes += (
                             transfer.numel() * transfer.element_size()
                         )
@@ -947,6 +971,7 @@ def restore_non_expert_optimizer_from_peer(
         "copied_tensors": copied_tensors,
         "copied_scalars": copied_scalars,
         "copied_bytes": copied_bytes,
+        "direct_receive_bytes": direct_receive_bytes,
         "optimizer_source": "resident_peer_replica",
         "restore_scope": (
             "all" if os.environ.get("MOEGAMBIT_MODEL_KIND") == "dense"

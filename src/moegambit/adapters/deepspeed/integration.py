@@ -373,10 +373,13 @@ class DeepSpeedRecoveryRuntime:
         self._report_rank_phase("survivor_state_commit_done")
 
         self._report_rank_phase("non_expert_peer_restore_start")
+        # Cache only for this handoff, never across WORLD generations.
+        pairs = {} if os.getenv("MOEGAMBIT_LOCAL_PAIRS") == "1" else None
         model_summary = restore_non_expert_model_from_peer(
             self.engine,
             replacement_ranks=(failed_rank,),
             expected_step=failure_step,
+            pair_cache=pairs,
         )
         self._report_rank_phase("non_expert_model_restore_done")
         optimizer_summary = restore_non_expert_optimizer_from_peer(
@@ -385,6 +388,7 @@ class DeepSpeedRecoveryRuntime:
             peer_optimizer_state=self._peer_optimizer_state,
             replacement_ranks=(failed_rank,),
             expected_step=failure_step,
+            pair_cache=pairs,
         )
         self._report_rank_phase("non_expert_optimizer_restore_done")
 
@@ -431,6 +435,7 @@ class DeepSpeedRecoveryRuntime:
             "checkpoint_step": checkpoint_step_value,
             "resume_step": failure_step,
             "gpu_layer_fence_pending": layer_mode,
+            "optimizer_direct_receive_bytes": optimizer_summary.get("direct_receive_bytes", 0),
             "local_deferred_layers": self._layer_restore.count if self._layer_restore else 0,
             "expert_staleness": 0 if dense else failure_step - checkpoint_step_value,
             "rollback_steps": 0,

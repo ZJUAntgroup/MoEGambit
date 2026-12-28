@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from typing import Mapping
+from math import isfinite
 
 from ..errors import RecoveryRejected
 from ..runtime.multisource import propose_bundles
@@ -19,13 +20,29 @@ class _Selected(PolicyDecision):
     selected: Mapping[str, StateSource]
 
 
+@dataclass(frozen=True)
+class RecoveryCosts:
+    """All times in microseconds. Exclude replay from restart_us."""
+    repair_setup_us: float
+    restart_us: float
+    step_us: float
+    margin_us: float = 0
+
+    def __post_init__(self):
+        if not all(isfinite(x) and x >= 0 for x in vars(self).values()):
+            raise ValueError("invalid recovery costs")
+
+
 class MultiSourcePolicy(QualityRiskPolicy):
     """inventory(facts) supplies the verified commit and complete adapter groups."""
 
-    def __init__(self, inventory, *, measure=None, **kwargs):
+    def __init__(self, inventory, *, measure=None, costs=None, **kwargs):
         super().__init__(**kwargs)
         self.inventory = inventory
         self.measure = measure
+        self.costs = costs
+        if costs is not None and measure is None:
+            raise ValueError("route measurements required for restart comparison")
 
     def decide(self, facts):
         checkpoint = checkpoint_version(facts)
@@ -62,6 +79,18 @@ class MultiSourcePolicy(QualityRiskPolicy):
         if self.measure is not None:
             selected, estimates = balance(selected, sources, self.measure)
             evidence.update(estimates)
+            if self.costs is not None and checkpoint is not None and "selected_estimate_us" in estimates:
+                profile = self.costs(facts)
+                gap = facts.resume_step - checkpoint.committed_step
+                if isinstance(profile, RecoveryCosts) and gap >= 0:
+                    repair = profile.repair_setup_us + estimates["selected_estimate_us"]
+                    restart = profile.restart_us + gap * profile.step_us
+                    if isfinite(repair) and isfinite(restart):
+                        evidence.update(repair_us=repair, restart_with_replay_us=restart,
+                                        margin_us=profile.margin_us)
+                        if restart + profile.margin_us < repair:
+                            return self._fallback(checkpoint, "restart including replay is cheaper",
+                                                  evidence, "restart_cost")
         stale = [key for key, _ in mask]
         if not stale:
             return _Selected(RecoveryMode.PEER, "all bundles exact", evidence, selected=selected)

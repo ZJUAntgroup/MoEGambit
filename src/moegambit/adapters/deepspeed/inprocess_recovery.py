@@ -409,6 +409,20 @@ def _warm_pipeline_p2p(dist: Any, engine: Any, token: Any) -> int:
     return operations
 
 
+def _warmup_rounds(manifest):
+    """One collective per rank per round, preserving each rank's group order."""
+    rounds, available = [], {}
+    for descriptor in manifest:
+        ranks = descriptor[1]
+        index = max(available.get(rank, 0) for rank in ranks)
+        if index == len(rounds):
+            rounds.append([])
+        rounds[index].append(descriptor)
+        for rank in ranks:
+            available[rank] = index + 1
+    return rounds
+
+
 def warm_recovery_communicators(
     engine: Any,
     phase_callback: Callable[[str], None] | None = None,
@@ -427,15 +441,12 @@ def warm_recovery_communicators(
     rank = int(dist.get_rank())
     token = torch.ones(1, dtype=torch.int32, device=engine.device)
 
-    for descriptor in manifest:
-        _, ranks = descriptor
-        if rank in ranks:
-            dist.all_reduce(
-                token,
-                group=local_groups[descriptor]["group"],
-            )
-        # Non-members wait here so overlapping groups can never initialize in
-        # a different order on different ranks.
+    rounds = (_warmup_rounds(manifest) if os.getenv("MOEGAMBIT_PARALLEL_WARMUP") == "1"
+              else [[item] for item in manifest])
+    for batch in rounds:
+        for descriptor in batch:
+            if rank in descriptor[1]:
+                dist.all_reduce(token, group=local_groups[descriptor]["group"])
         dist.all_reduce(token)
 
     p2p_operations = _warm_pipeline_p2p(dist, engine, token)
@@ -445,6 +456,7 @@ def warm_recovery_communicators(
     return {
         "enabled": True,
         "groups": len(manifest),
+        "rounds": len(rounds),
         "local_groups": len(local_groups),
         "p2p_operations": p2p_operations,
     }
@@ -696,6 +708,11 @@ def _validate_manifest(engine: Any, failed_rank: int, epoch: int) -> None:
     local = {
         "epoch": epoch,
         "failed_rank": failed_rank,
+        "warmup": _recovery_communicator_warmup_enabled(),
+        "parallel_warmup": os.getenv("MOEGAMBIT_PARALLEL_WARMUP") == "1",
+        "direct_receive": os.getenv("MOEGAMBIT_DIRECT_RECEIVE") == "1",
+        "local_pairs": os.getenv("MOEGAMBIT_LOCAL_PAIRS") == "1",
+        "chunk_mb": int(os.getenv("MOEGAMBIT_PEER_TRANSFER_CHUNK_MB", "256")),
         "world_size": dist.get_world_size(),
         "pipe_size": int(grid.pipe_parallel_size) if grid is not None else 1,
         "data_size": (

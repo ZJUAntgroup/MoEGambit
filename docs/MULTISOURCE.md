@@ -468,3 +468,39 @@ own suffix. Compare the loss sequence, recovery contract and confirmed step.
 `rank0_replica_stats.ack_wait_seconds` counts exposed waits for update ACKs
 in that process, excluding bootstrap and ring rebuild. A lower wait alone
 does not establish a shorter job if transfers contend with collectives.
+
+### Recovery cost and communicator controls
+
+The coordinator can compare the selected exact or proposed hybrid plan with a
+complete restart. Supply both callbacks to MultiSourcePolicy. Use a measured
+Route per candidate and a costs(facts) callback returning RecoveryCosts from
+moegambit.policy.multisource. All values are microseconds. Repair costs include
+repair_setup_us and the estimated transfer critical path. Restart costs include
+restart_us (launch and checkpoint loading) plus step_us times the replay gap.
+Restart wins only when cheaper by more than margin_us. Return None for missing
+profiles. The comparison can veto a repair but never authorize a stale plan.
+This API requires a site profile and is separate from the DeepSpeed launcher.
+
+For DeepSpeed, keep the same flags on all ranks including the spare. Enable
+one flag at a time against the default (all three off), with fresh RUN_IDs and
+the same failure step. Use the cluster settings in the preceding section.
+
+```bash
+export RUN_ROOT=/personal/111result/shardmend/p0
+export MOEGAMBIT_DIRECT_RECEIVE=1
+export MOEGAMBIT_LOCAL_PAIRS=1
+export MOEGAMBIT_PARALLEL_WARMUP=1
+export NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET,GRAPH
+export RUN_ID=p0_combined_01 TEST_MODE=combined DRY_RUN=1
+bash examples/deepspeed/run_hot_spare.sh
+```
+
+Direct receive broadcasts into the replacement CUDA optimizer tensor. The
+holder still stages its host replica on GPU. Inspect the replacement's
+optimizer_direct_receive_bytes and NCCL network logs separately. A positive
+byte count does not establish GPUDirect RDMA. Local pairs require PyTorch
+NCCL support for use_local_synchronization. Only pair members create the
+restore communicator and matching pairs share it within one handoff.
+DeepSpeed still rebuilds WORLD and training groups. Parallel warmup issues
+one WORLD fence per round of disjoint groups, preserving each rank's order.
+Compare rounds, recovery time through first update and post-repair losses.
