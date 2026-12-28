@@ -1,0 +1,35 @@
+src/moegambit/adapters/deepspeed/hybrid_restore.py
+  s_3ec57997cf7838::t_3b0d571af7b9d9 209-214,220-229,513,543,673-675,718,742,906,915-916,920,926-931,974
+  s_3ec57997cf7838::t_e95b17e6a0a791 747,904-905,907-910
+src/moegambit/adapters/deepspeed/inprocess_recovery.py
+  s_3ec57997cf7838::t_3b0d571af7b9d9 412-425,444-449,459,711-715
+src/moegambit/adapters/deepspeed/integration.py
+  s_3ec57997cf7838::t_3b0d571af7b9d9 438
+  s_3ec57997cf7838::t_9a56c20c188f51 376-377,382,391
+docs/MULTISOURCE.md
+  s_3ec57997cf7838::t_d0cf78aaa6f547 471-506
+src/moegambit/policy/multisource.py
+  s_3ec57997cf7838::t_65cd603c2dd395 5,23-35,39,43-45,82-93
+tests/unit/test_p0_recovery.py
+  s_3ec57997cf7838::t_254ba7e0b655a8 1-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "38ad1d812df8fea89507bf9e5ce51fbd6eabbf71",
+  "prompts": {},
+  "sessions": {
+    "s_3ec57997cf7838": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a158ab-0e11-7340-a6d0-ebb5ab287917",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "颂冬 <zhongdongsong.zds@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_3b0d571af7b9d9": 120,
+    "t_d0cf78aaa6f547": 120
+  }
+}
